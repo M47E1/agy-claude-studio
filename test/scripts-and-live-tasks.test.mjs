@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +14,7 @@ const i18nLocales = require('../src/i18n-locales.js');
 const studioMain = await import('../sidecars/studio/main.mjs');
 
 test('scripts-core parses args, CRUDs entries in scripts.json, and executes scripts with shell:false', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-scripts-'));
+  const tmpDir = createRealTempDir('agy-cs-scripts-');
   try {
     assert.deepEqual(scriptsCore.parseArgsInput('--bvid BV1abc "hello world" --push'), [
       '--bvid',
@@ -55,7 +56,7 @@ test('scripts-core parses args, CRUDs entries in scripts.json, and executes scri
     assert.equal(delRes.scripts.length, 0);
 
     // Fresh data dir automatically seeds the clean Antigravity changelog (ver) script once
-    const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-scripts-seed-'));
+    const freshDir = createRealTempDir('agy-cs-scripts-seed-');
     try {
       const seeded = studioMain.getScriptsApi({ dataDir: freshDir });
       assert.equal(seeded.ok, true);
@@ -427,7 +428,7 @@ test('i18n-core translates split React text nodes like ["No ", "automations", " 
 });
 
 test('getConversationInspectorApi returns real environment, context breakdown, connectors, skills/rules, and outputs, and openInspectorFileApi enforces sandbox boundaries', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-insp-'));
+  const tmpDir = createRealTempDir('agy-cs-insp-');
   try {
     const wsDir = path.join(tmpDir, 'my-repo');
     fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });

@@ -1,9 +1,9 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync, spawn } from 'node:child_process';
@@ -170,7 +170,7 @@ function createMockCdpServer({ evaluateDelayMs = 0, pageIds = ['PAGE_MOCK'] } = 
 }
 
 function stageTempRuntimeDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-watcher-test-'));
+  const dir = createRealTempDir('agy-cs-watcher-test-');
   const srcDir = path.join(dir, 'src');
   fs.mkdirSync(srcDir, { recursive: true });
   fs.copyFileSync(path.join(ROOT_DIR, 'config.example.json'), path.join(dir, 'config.example.json'));
@@ -232,7 +232,7 @@ function cleanupTempDir(dir) {
 }
 
 test('host plugin decision is strict and survives an incomplete config write', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-host-state-'));
+  const dir = createRealTempDir('studio-host-state-');
   try {
     const file = path.join(dir, 'host.json');
     const enabled = cdp.createWatcherEnabledReader(file);
@@ -835,14 +835,14 @@ test('buildRefreshExpression produces lightweight config refresh payload matchin
   const full = cdp.buildInjectExpression(cdp.DEFAULT_CONFIG);
   const hash = cdp.computeHash(cdp.readRuntimeBundle());
   const refresh = cdp.buildRefreshExpression({ ...cdp.DEFAULT_CONFIG, palette: 'claude', pinnedToolbarPlugins: [] }, hash);
-  assert.ok(refresh.length < 3072, `Expected compact refresh expression, got ${refresh.length} chars`);
+  assert.ok(refresh.length < 3072, `Expected compact refresh expression, got ${refresh.length} chars; keep host-only config keys out of renderer refresh payloads`);
   assert.ok(refresh.includes('"palette":"claude"'));
   assert.ok(refresh.includes(hash));
   assert.ok(full.includes(hash));
 });
 
 test('writeFileAtomic and updateConfigSetting persist valid updates and preserve file atomically if rename fails', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-atomic-cfg-'));
+  const dir = createRealTempDir('agy-cs-atomic-cfg-');
   const cfgPath = path.join(dir, 'config.json');
   const origRename = fs.renameSync;
   try {
@@ -1028,7 +1028,7 @@ test('fail-closed PID ownership blocks kill/overwrite on unknown or foreign PIDs
   );
 
   // 5. Exercise REAL acquireLock (inject.js) and stopWatcherWithResult (remove.js) against disk .watch.pid
-  const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-lock-'));
+  const lockDir = createRealTempDir('agy-cs-lock-');
   const pidFile = path.join(lockDir, '.watch.pid');
   try {
     // 5a. Unknown ownership: must NOT send kill signal AND must preserve .watch.pid intact
@@ -1116,7 +1116,7 @@ test('applyPageScripts separates immutable bootstrap from short config script an
   const hash = cdp.computeHash(cdp.readRuntimeBundle());
   const cfg1 = cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'claude', pinnedToolbarPlugins: [] }, hash);
   const cfg2 = cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', pinnedToolbarPlugins: [] }, hash);
-  assert.ok(cfg2.length < 3072, `Config script must stay short, got ${cfg2.length}`);
+  assert.ok(cfg2.length < 3072, `Config script must stay short, got ${cfg2.length}; keep host-only config keys out of renderer refresh payloads`);
 
   let nextId = 1;
   const activeScripts = new Map();
@@ -1445,7 +1445,7 @@ test('evaluateWatcherOwnership classifies --managed node watcher and native --la
 });
 
 test('acquireLock with allowGracefulDuplicateExit keeps fail-closed unknown/foreign protection and skips owned duplicate cleanly', () => {
-  const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-lock-grace-'));
+  const lockDir = createRealTempDir('agy-cs-lock-grace-');
   const pidFile = path.join(lockDir, '.watch.pid');
   try {
     // 1. Unknown PID still fails closed with exitFn(1) and preserves .watch.pid

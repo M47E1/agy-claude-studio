@@ -242,17 +242,94 @@ const I18N_COMPAT_FILE = path.join(ROOT_DIR, 'i18n-compat.json');
 const REMOTE_I18N_COMPAT_URL =
   'https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/i18n-compat.json';
 
+const I18N_TAGS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup ' +
+  'data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html ' +
+  'i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output p path picture pre ' +
+  'progress q rp rt ruby s samp script search section select selectedcontent slot small source span strong style sub summary sup svg table tbody td ' +
+  'template textarea tfoot th thead time title tr track u ul var video wbr').split(' '));
+
+function decodeCssIdent(raw) {
+  return raw.replace(/\\(?:([a-f\d]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S]))/gi, (_, hex, literal) => {
+    if (!hex) return literal;
+    const n = parseInt(hex, 16);
+    return n && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\ufffd';
+  }).toLowerCase();
+}
+
+// Classify the subject separately from its ancestors. "body.dark" is still a
+// page root for closest(); "body.dark .plugin" only protects the plugin.
+function i18nBranchKind(compounds) {
+  let kind = 'scoped';
+  for (const tokens of compounds) {
+    if (!tokens.length) continue;
+    const tag = tokens[0].startsWith('@') ? tokens[0].slice(1) : '';
+    if (['html', 'body', 'main'].includes(tag) ||
+        (!tag && (tokens.includes('root') || tokens.some((t, i) => t === '@root' && tokens[i - 1] === ':')))) {
+      kind = 'root';
+    } else if (tokens.every((t, i) => t === 'common' || (i === 0 && (t === '*' || I18N_TAGS.has(tag))))) {
+      kind = 'common';
+    } else return 'scoped';
+  }
+  return kind;
+}
+
+function selectorBranches(selector) {
+  const branches = [];
+  // Keep the submitted spelling for matches(); only decoded identifiers enter
+  // the classifier. An escaped comma or colon must never become punctuation.
+  const lexemes = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|(?:[\w\u0080-\uFFFF-]|\\(?:[a-f\d]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S]))+|[ \t\n\r\f]+|[\s\S]/gi;
+  const frame = () => ({ compounds: [[]], choices: [] });
+  const stack = [frame()];
+  let start = 0, inAttribute = false;
+  for (const m of selector.matchAll(lexemes)) {
+    const s = m[0], current = stack.at(-1), tokens = current.compounds.at(-1);
+    if (s.startsWith('/*')) continue;
+    if (inAttribute) { if (s === ']') inAttribute = false; continue; }
+    if (s === '[') { tokens.push('[]'); inAttribute = true; }
+    else if (s === '(') stack.push(frame());
+    else if (s === ')' && stack.length > 1) {
+      current.choices.push(i18nBranchKind(current.compounds));
+      stack.pop();
+      const parent = stack.at(-1).compounds.at(-1);
+      if (parent.at(-2) === ':' && ['@is', '@where'].includes(parent.at(-1))) {
+        const kind = current.choices.includes('root') ? 'root' : current.choices.includes('common') ? 'common' : 'scoped';
+        parent.splice(-2, 2, kind);
+      } else parent.push('()'); // :not(), :has(), etc. do not select their arguments
+    } else if (s === ',') {
+      const kind = i18nBranchKind(current.compounds);
+      if (stack.length === 1) {
+        branches.push({ text: selector.slice(start, m.index), kind });
+        start = m.index + 1;
+      } else current.choices.push(kind);
+      current.compounds = [[]];
+    } else if (/^[ \t\n\r\f>+~]/.test(s)) {
+      if (tokens.length) current.compounds.push([]);
+    } else {
+      tokens.push(/^[\w\u0080-\uFFFF\\-]/.test(s) ? '@' + decodeCssIdent(s) : s);
+    }
+  }
+  branches.push({ text: selector.slice(start), kind: i18nBranchKind(stack[0].compounds) });
+  return branches;
+}
+
+function isBroadI18nSelector(selector) {
+  return typeof selector === 'string' && selectorBranches(selector).some((branch) => branch.kind !== 'scoped');
+}
+
 function sanitizeSelectorList(raw) {
   const list = Array.isArray(raw)
     ? raw
     : typeof raw === 'string'
-    ? raw.split(/[\r\n,]+/)
+    ? raw.split(/[\r\n]+/).flatMap((line) => {
+        const branches = selectorBranches(line);
+        return branches.every((b) => b.kind === 'scoped') ? branches.map((b) => b.text) : [];
+      })
     : [];
   const out = [];
   const seen = new Set();
   for (const item of list) {
     const s = typeof item === 'string' ? item.trim() : '';
-    if (!s || s.length > 160 || /[\r\n\0<>{};]/.test(s) || seen.has(s)) continue;
+    if (!s || s.length > 160 || /[\r\n\0<>{};]/.test(s) || isBroadI18nSelector(s) || seen.has(s)) continue;
     seen.add(s);
     out.push(s);
     if (out.length >= 50) break;
@@ -291,7 +368,8 @@ function validateConfigSetting(key, value) {
   }
   if (key === 'i18nIgnoreSelectors') {
     if (!Array.isArray(value) || value.length > 50) return false;
-    return value.every((s) => typeof s === 'string' && s.trim().length > 0 && s.trim().length <= 160 && !/[\r\n\0<>{};]/.test(s));
+    return value.every((s) => typeof s === 'string' && s.trim().length > 0 && s.trim().length <= 160 &&
+      !/[\r\n\0<>{};]/.test(s) && !isBroadI18nSelector(s));
   }
   if (key === 'pinnedToolbarPlugins') {
     if (!Array.isArray(value) || value.length > 12) return false;
@@ -2414,6 +2492,7 @@ module.exports = {
   I18N_COMPAT_FILE,
   REMOTE_I18N_COMPAT_URL,
   sanitizeSelectorList,
+  isBroadI18nSelector,
   readI18nCompatData,
   readPeriodicOverride,
   resolveExtraI18nOptOutSelectors,

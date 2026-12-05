@@ -1,7 +1,7 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ const MOCK_STALE_PORT_FILE = 'C:\\Temp\\DevToolsActivePort';
 const MOCK_SYS_PATH = 'C:\\Windows\\System32';
 
 async function withTempDir(fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-win-relaunch-'));
+  const dir = createRealTempDir('agy-cs-win-relaunch-');
   try {
     return await fn(dir);
   } finally {

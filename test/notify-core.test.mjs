@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -90,7 +91,7 @@ test('notifyCore.sanitizeNotifyConfig clamps bounds, guards URL schemes, and mer
 });
 
 test('notifyCore.readTranscriptTailSummary computes turn duration, strips code blocks, and handles >64KB logs', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-transcript-'));
+  const tmpDir = createRealTempDir('ag-cs-transcript-');
   try {
     const smallFile = path.join(tmpDir, 'small.jsonl');
     const nowMs = Date.parse('2026-11-24T12:01:00Z');
@@ -333,7 +334,7 @@ test('notifyCore builds and delivers all 8 channels cleanly including UTF-8 ntfy
 });
 
 test('notify.json isolates secrets from config.json & renderer injection, and Stop hook runs non-blockingly', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-notify-e2e-'));
+  const tmpDir = createRealTempDir('ag-cs-notify-e2e-');
   try {
     const secretKey = 'SUPER_SECRET_KEY_DO_NOT_LEAK';
     notifyCore.writeNotifyConfig(tmpDir, {
@@ -471,7 +472,7 @@ test('notify.json isolates secrets from config.json & renderer injection, and St
 
 test('ServerChan fullMarkdown sends full Markdown up to ~28KB with title<=32, short<=64, noip=1, while other channels stay concise', async () => {
   const longMd = `# 变更总结\n\n${'- 完成第 N 项检查并验证通过，保留完整 Markdown 代码块与细节说明。\n'.repeat(420)}`;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-sc-full-'));
+  const tmpDir = createRealTempDir('agy-notify-sc-full-');
   try {
     const transcriptPath = path.join(tmpDir, 'long.jsonl');
     const now = Date.now();

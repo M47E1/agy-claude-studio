@@ -1,7 +1,7 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -15,7 +15,7 @@ const quotaRetryCore = require('../src/quota-retry-core.js');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-sm-'));
+  return createRealTempDir('agy-cs-sm-');
 }
 
 function createDeferred() {

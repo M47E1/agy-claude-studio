@@ -1,7 +1,7 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -16,8 +16,7 @@ const {
 } = await import('../sidecars/studio/main.mjs');
 
 function makeTempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-ai-tr-test-'));
-  return fs.realpathSync.native(dir);
+  return createRealTempDir('ag-cs-ai-tr-test-');
 }
 
 test('isolated ai-translate.json storage, masking, and env fallback never leak plaintext key', () => {

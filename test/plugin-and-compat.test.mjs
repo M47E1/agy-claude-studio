@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -540,7 +541,7 @@ test('MCP lifecycle host exposes zero tools and Studio UI exposes pure palettes,
   const logoSvg = fs.readFileSync(path.join(ROOT_DIR, 'assets', 'logo.svg'), 'utf8');
   assert.ok(logoSvg.includes('ag-cs-gemini-star'), 'Plugin tab logo uses crisp Gemini sparkle star vector SVG');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-um-detect-'));
+  const tmpRoot = createRealTempDir('ag-cs-um-detect-');
   try {
     assert.equal(studioMod.detectUsageMonitorInstalled([tmpRoot]), false, 'Detects missing usage-monitor cleanly');
     const umDir = path.join(tmpRoot, 'usage-monitor');
@@ -1341,7 +1342,7 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
 });
 
 test('lifecycle lock and MCP host registry ignore recycled OS PIDs (EPERM / non-watcher executables)', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-pid-reuse-'));
+  const tmpDir = createRealTempDir('ag-cs-pid-reuse-');
   const pidFile = path.join(tmpDir, '.watch.pid');
   const lockFile = path.join(tmpDir, '.watch.lock.json');
   const hostsDir = lifecycle.getMcpHostsDir(tmpDir);
@@ -1408,7 +1409,7 @@ test('lifecycle lock and MCP host registry ignore recycled OS PIDs (EPERM / non-
 });
 
 test('cdp.ensureMigratedPluginConfig migrates legacy agy-claude-style plugin_data config seamlessly', () => {
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-migrate-'));
+  const tmpBase = createRealTempDir('ag-cs-migrate-');
   try {
     const oldPluginData = path.join(tmpBase, 'agy-claude-style');
     const newPluginData = path.join(tmpBase, 'agy-claude-studio');
@@ -1759,7 +1760,7 @@ test('i18n-core universal opt-out protocol and dynamic setExtraOptOut protect th
 });
 
 test('cdp.syncRemoteI18nCompat and Studio update helpers validate remote payloads and git safety', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-compat-'));
+  const tmpDir = createRealTempDir('ag-cs-compat-');
   try {
     const mockFetch = async (url) => {
       if (String(url).includes('i18n-compat.json')) {
@@ -5489,7 +5490,7 @@ test('configSchemaVersion v2 enables pinRightPane once on upgrade while respecti
   assert.equal(cdp.DEFAULT_CONFIG.pinRightPane, 'studio');
 
   // 2. File-level v1 -> v2 upgrade enables pinRightPane once, then respects manual off forever
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-schema-v2-'));
+  const tmpDir = createRealTempDir('agy-cs-schema-v2-');
   try {
     const cfgOffPath = path.join(tmpDir, 'cfg-off.json');
     fs.writeFileSync(

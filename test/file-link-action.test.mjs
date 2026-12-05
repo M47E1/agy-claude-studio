@@ -1,9 +1,9 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -11,7 +11,11 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const cdp = require('../src/cdp.js');
 const runtime = readFileSync(new URL('../src/ui-runtime.js', import.meta.url), 'utf8');
-const fileMenu = runtime.slice(runtime.indexOf("  const FILE_MENU_CLS ="), runtime.indexOf('  function isOwnPluginNode('));
+const startMarker = '// @extract:file-link-menu:start';
+const start = runtime.indexOf(startMarker);
+const end = runtime.indexOf('// @extract:file-link-menu:end');
+assert.ok(start >= 0 && end > start, 'Missing or inverted file-link-menu extraction markers in src/ui-runtime.js');
+const fileMenu = runtime.slice(start + startMarker.length, end);
 
 function makeMenuContext() {
   const copied = [];
@@ -116,7 +120,7 @@ test('only the live main default world can request file actions', async () => {
 });
 
 test('Windows native policy validates literal filenames without launching Explorer', { skip: process.platform !== 'win32' }, () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'agy-link-'));
+  const dir = createRealTempDir('agy-link-');
   try {
     const file = path.join(dir, '报告, notes.pdf'); const script = path.join(dir, 'notes.ps1');
     for (const p of [file, script]) writeFileSync(p, 'fixture');
@@ -245,7 +249,7 @@ test('chat file copy skips late toast and fallback after teardown', async () => 
 });
 
 test('Windows precompiled native file helper caches cleanly and rejects disallowed open extensions without PowerShell compile overhead', { skip: process.platform !== 'win32' }, async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'agy-fast-helper-'));
+  const dir = createRealTempDir('agy-fast-helper-');
   try {
     const exePath = await cdp.ensureWindowsFileActionExeAsync(dir);
     assert.ok(exePath && exePath.endsWith('.exe'));

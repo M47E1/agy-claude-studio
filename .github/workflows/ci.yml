@@ -4,15 +4,15 @@ on:
   push:
     branches:
       - main
+      - dev
     paths-ignore:
-      - '**.md'
       - 'LICENSE'
       - 'assets/screenshots/**'
   pull_request:
     branches:
       - main
+      - dev
     paths-ignore:
-      - '**.md'
       - 'LICENSE'
       - 'assets/screenshots/**'
   workflow_dispatch:

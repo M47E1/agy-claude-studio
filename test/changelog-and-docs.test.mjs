@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { execFileSync } from 'node:child_process';
+import { checkCopy } from '../scripts/lint-repo.mjs';
 
 import {
   TRANSLATED_CACHE_VERSION,
@@ -134,7 +135,7 @@ test('README.md and README.zh-CN.md do not reference retired flat-root commands 
     assert.doesNotMatch(content, /\binject\.bat\b/);
     assert.doesNotMatch(content, /\bnode inject\.js\b/);
     assert.doesNotMatch(content, /\bnode remove\.js\b/);
-    assert.doesNotMatch(content, /0-Token|零\s*Token/i);
+    assert.deepEqual(checkCopy(content, file), []);
   }
 });
 

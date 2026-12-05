@@ -17365,6 +17365,7 @@
   }
 
   // ── Chat File Link Right-Click Context Menu ────────────────────────────
+  // @extract:file-link-menu:start
   const FILE_MENU_CLS = 'ag-cs-file-menu';
   const FILE_TOAST_CLS = 'ag-cs-file-toast';
   let openFileMenu = null;
@@ -17660,6 +17661,7 @@
     openFileLinkContextMenu(info, ev.clientX, ev.clientY);
   }
 
+  // @extract:file-link-menu:end
   function isOwnPluginNode(target) {
     const el = target && target.closest ? target : target?.parentElement;
     if (!el || !el.closest) return false;

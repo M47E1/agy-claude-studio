@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -143,7 +143,7 @@ test('periodic-core setDynamicSpecs merges newly synced element into periodic ta
 });
 
 test('writePeriodicOverride and readPeriodicOverride round-trip safely in isolated plugin data dir', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-periodic-'));
+  const tmpDir = createRealTempDir('ag-cs-periodic-');
   try {
     const written = periodicSync.writePeriodicOverride(tmpDir, {
       syncedAt: '2026-11-25T00:00:00.000Z',

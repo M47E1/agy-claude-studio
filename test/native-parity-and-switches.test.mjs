@@ -36,6 +36,7 @@ const ALL_OFF_CONFIG = {
   nativeContextRing: 'auto',
   turnBadges: false,
   hudTopBar: false,
+  hudTopBarMode: 'remaining',
   hudTopBarQuota: false,
   hudBottomBar: false,
   hudRimProgress: false,

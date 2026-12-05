@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -787,7 +788,7 @@ test('AGY v2.36.0 sweep translates Side Question (/btw), New Tab URL bar, Settin
 });
 
 test('i18n-sync validates, syncs, checksums, falls back to bundled offline packs, and hot-reloads in i18n-core', async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-i18n-sync-'));
+  const dataDir = createRealTempDir('agy-cs-i18n-sync-');
   try {
     // 1. Only zh-CN is bundled offline; zh-TW, yue & ja require on-demand download!
     for (const lang of i18nSync.BUNDLED_PACK_LANGS) {
