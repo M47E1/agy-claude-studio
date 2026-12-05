@@ -2501,6 +2501,7 @@
 
       return {
         groupName: preferred.name,
+        isPerModelFallback: Boolean(preferred.isPerModelFallback),
         b5h,
         bWeek,
         buckets: preferred.buckets,
@@ -2512,6 +2513,7 @@
     if (matchedModel && typeof matchedModel.remainingPct === 'number') {
       return {
         groupName: matchedModel.label,
+        isPerModelFallback: true,
         b5h: null,
         bWeek: {
           id: matchedModel.modelIdStr || 'model',
@@ -2528,6 +2530,24 @@
     }
 
     return null;
+  }
+
+  function computeDualQuotaRings(quotaInfo, display = 'remaining') {
+    const { b5h, bWeek, isPerModelFallback } = quotaInfo || {};
+    function readBucket(bucket, window, healthyColor) {
+      if (!bucket || bucket.disabled || bucket.window !== window || !Number.isFinite(bucket.remainingPct)) return null;
+      const remainingPct = Math.max(0, Math.min(100, bucket.remainingPct));
+      const usedPct = 100 - remainingPct;
+      const pct = display === 'used' ? usedPct : remainingPct;
+      const level = remainingPct <= 10 ? 'danger' : remainingPct <= 30 ? 'warn' : 'ok';
+      const color = level === 'danger' ? '#dc3c3d' : level === 'warn' ? '#fbb315' : healthyColor;
+      return { window, remainingPct, usedPct, pct, pctRound: Math.round(pct), level, color,
+        resetSeconds: bucket.resetSeconds || 0, resetIn: bucket.resetIn || '' };
+    }
+    const inner = !isPerModelFallback ? readBucket(b5h, '5h', '#14b8a6') : null;
+    // For a single-window pool the host normalizer may alias bWeek to buckets[0].
+    const outer = !isPerModelFallback && bWeek !== b5h ? readBucket(bWeek, 'weekly', '#257de0') : null;
+    return { isDual: Boolean(outer && inner), outer, inner };
   }
 
   // Compute capacity telemetry for the bottom-right circular ring (.ag-cs-context-ring).
@@ -2588,6 +2608,7 @@
       contextRemainingPct,
       quotaRemainingPct,
       quotaUsedPct,
+      dualQuota: computeDualQuotaRings(quotaInfo, display),
     };
   }
 
@@ -2597,6 +2618,11 @@
     const maxTok = data.maxContextTokens || 256000;
     const remTok = Math.max(0, maxTok - (data.contextUsed || 0));
     const remPct = maxTok > 0 ? (remTok / maxTok) * 100 : 100;
+    function quotaSummary(hourLabel, weekLabel, remainingLabel) {
+      const { inner, outer } = computeDualQuotaRings(activeQuota);
+      return [inner && `${hourLabel} ${fmtPct(inner.remainingPct, 1)}`, outer && `${weekLabel} ${fmtPct(outer.remainingPct, 1)}`]
+        .filter(Boolean).join(' | ') || `${remainingLabel} ${fmtPct(activeQuota.effectiveRemainingPct, 1)}`;
+    }
     if (l === 'en') {
       const speedLine =
         data.displaySpeed || data.avgSpeed
@@ -2604,7 +2630,7 @@
           : null;
       const quotaLine =
         activeQuota && activeQuota.effectiveRemainingPct != null
-          ? `- Model Quota (${activeQuota.groupName}): ${activeQuota.b5h && !activeQuota.b5h.disabled ? `5h ${fmtPct(activeQuota.b5h.remainingPct, 1)} | ` : ''}${activeQuota.bWeek && activeQuota.bWeek.window !== 'unknown' ? `Weekly ${fmtPct(activeQuota.bWeek.remainingPct, 1)}` : `Remaining ${fmtPct(activeQuota.effectiveRemainingPct, 1)}`}`
+          ? `- Model Quota (${activeQuota.groupName}): ${quotaSummary('5h', 'Weekly', 'Remaining')}`
           : null;
       const lines = [
         `# Claude Studio Token HUD Report`,
@@ -2638,7 +2664,7 @@
         : null;
     const quotaLine =
       activeQuota && activeQuota.effectiveRemainingPct != null
-        ? `- ${labels.quota} (${activeQuota.groupName}): ${activeQuota.b5h && !activeQuota.b5h.disabled ? `${labels.q5h} ${fmtPct(activeQuota.b5h.remainingPct, 1)} | ` : ''}${activeQuota.bWeek && activeQuota.bWeek.window !== 'unknown' ? `${labels.qwk} ${fmtPct(activeQuota.bWeek.remainingPct, 1)}` : `${labels.qrem} ${fmtPct(activeQuota.effectiveRemainingPct, 1)}`}`
+        ? `- ${labels.quota} (${activeQuota.groupName}): ${quotaSummary(labels.q5h, labels.qwk, labels.qrem)}`
         : null;
     const lines = [
       labels.title,
@@ -2704,6 +2730,7 @@
     fmtCooldownWait,
     normalizeQuotaData,
     getActiveQuotaInfo,
+    computeDualQuotaRings,
     computeRingTelemetry,
     buildTelemetryReport,
   };

@@ -4448,6 +4448,7 @@
           turnBadges: ['每轮对话 #T 徽章', '在每轮 AI 回复底部显示模型名、Token 消耗与生成速度'],
           hudTopBar: ['顶部上下文条', '在输入框上方显示上下文占比进度条'],
           hudTopBarMode: ['上下文条显示模式', '切换顶部上下文进度条主数值显示剩余百分比或已用百分比', [['remaining', '剩余百分比'], ['used', '已用百分比']]],
+          hudTopBarQuota: ['顶部配额指示器', '在顶部条显示当前模型的剩余配额，点击查看详情'],
           hudBottomBar: ['底部详情统计栏', '在输入框下方显示本会话详细 Token 与轮次统计'],
           hudRimProgress: ['输入框边缘进度线', '在输入框边框上显示上下文已用进度条'],
         },
@@ -4637,6 +4638,7 @@
           turnBadges: ['每輪對話 #T 徽章', '於每輪 AI 回覆底部顯示模型名、Token 消耗與生成速度'],
           hudTopBar: ['頂部上下文條', '在輸入框上方顯示上下文佔比進度條'],
           hudTopBarMode: ['上下文條顯示模式', '切換頂部上下文進度條主數值顯示剩餘百分比或已用百分比', [['remaining', '剩餘百分比'], ['used', '已用百分比']]],
+          hudTopBarQuota: ['頂部配額指示器', '在頂部列顯示目前模型的剩餘配額，點擊查看詳情'],
           hudBottomBar: ['底部詳情統計列', '在輸入框下方顯示本對話詳細 Token 與輪次統計'],
           hudRimProgress: ['輸入框邊緣進度線', '在輸入框邊框上顯示上下文已用進度條'],
         },
@@ -4826,6 +4828,7 @@
           turnBadges: ['每輪對話 #T 徽章', '喺每輪 AI 回覆底部顯示模型名、Token 消耗同生成速度'],
           hudTopBar: ['頂部上下文條', '喺輸入框上面顯示上下文佔比進度條'],
           hudTopBarMode: ['上下文條顯示模式', '切換頂部上下文進度條主數值顯示剩餘百分比定已用百分比', [['remaining', '剩餘百分比'], ['used', '已用百分比']]],
+          hudTopBarQuota: ['頂部配額指示器', '喺頂部顯示而家個模型嘅剩餘配額，撳入去睇詳情'],
           hudBottomBar: ['底部詳情統計欄', '喺輸入框下面顯示本對話詳細 Token 同輪次統計'],
           hudRimProgress: ['輸入框邊緣進度線', '喺輸入框邊框上顯示上下文已用進度條'],
         },
@@ -5015,6 +5018,7 @@
           turnBadges: ['Per-Turn #T Badges', 'Show model name, token usage, and speed under each AI reply'],
           hudTopBar: ['Top Context Bar', 'Show a context usage bar above the input box'],
           hudTopBarMode: ['Context Bar Metric', 'Show remaining or used percentage as the primary readout on the top context bar', [['remaining', 'Remaining %'], ['used', 'Used %']]],
+          hudTopBarQuota: ['Top Bar Quota', 'Show the active model’s remaining quota on the top bar. Click for details.'],
           hudBottomBar: ['Bottom Details Bar', 'Show detailed session token and turn stats below the input box'],
           hudRimProgress: ['Input Border Progress', 'Display context usage progress along the input box border'],
         },
@@ -5204,6 +5208,7 @@
           turnBadges: ['ターン毎 #T バッジ', '各応答の下にモデル名・Token 消費・生成速度を表示'],
           hudTopBar: ['上部コンテキストバー', '入力欄の上にコンテキスト使用率バーを表示'],
           hudTopBarMode: ['コンテキストバー表示', '上部コンテキストバーの主表示を残量 % または使用率 % に切替', [['remaining', '残量 %'], ['used', '使用率 %']]],
+          hudTopBarQuota: ['上部バーのクォータ', '使用中のモデルの残量を上部バーに表示。クリックで詳細を表示します'],
           hudBottomBar: ['下部詳細統計バー', '入力欄の下に詳細な Token・ターン統計を表示'],
           hudRimProgress: ['入力欄枠線の進捗バー', '入力欄の枠線に沿ってコンテキスト使用率を表示'],
         },
@@ -5217,6 +5222,7 @@
       'turnBadges',
       'hudTopBar',
       'hudTopBarMode',
+      'hudTopBarQuota',
       'hudBottomBar',
       'hudRimProgress',
     ]);
@@ -5330,7 +5336,7 @@
         id: 'telemetry',
         iconKey: 'telemetry',
         titleKey: 'grpTelemetry',
-        keys: ['usageStatsEnabled', 'inlineStats', 'ringMode', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudBottomBar', 'hudRimProgress'],
+        keys: ['usageStatsEnabled', 'inlineStats', 'ringMode', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudBottomBar', 'hudRimProgress'],
       },
       {
         id: 'labs',
@@ -6683,7 +6689,7 @@
       if (HUD_CHILD_KEYS.has(key) && !isUsageStatsOn(cfg)) return true;
       if (key === 'ringMode' && cfg.inlineStats === false) return true;
       if (key === 'nativeContextRing' && (cfg.inlineStats === false || cfg.ringMode === 'off')) return true;
-      if (key === 'hudTopBarMode' && cfg.hudTopBar !== true) return true;
+      if ((key === 'hudTopBarMode' || key === 'hudTopBarQuota') && cfg.hudTopBar !== true) return true;
       if (key === 'thoughtAutoExpand' && (cfg.thoughtTranslate === false || !cfg.thoughtAutoTranslate)) return true;
       return false;
     }
@@ -7855,7 +7861,7 @@
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.checked =
-              key === 'glassEffect' || key === 'orchestratorSwitch' || key === 'pluginPageTranslate' || key === 'thoughtTranslate' || key === 'fileLinkContextMenu' || key === 'toolbarPluginPin' || key === 'workedForSummary' || key === 'conversationFork' || key === 'quotaAutoRetry' || key === 'compactEnhance' || key === 'geminiLoader'
+              key === 'glassEffect' || key === 'orchestratorSwitch' || key === 'pluginPageTranslate' || key === 'thoughtTranslate' || key === 'fileLinkContextMenu' || key === 'toolbarPluginPin' || key === 'workedForSummary' || key === 'conversationFork' || key === 'quotaAutoRetry' || key === 'compactEnhance' || key === 'geminiLoader' || key === 'hudTopBarQuota'
                 ? cfg[key] !== false
                 : key === 'mascot'
                 ? cfg[key] === 'crab'

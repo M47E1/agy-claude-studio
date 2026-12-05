@@ -3220,7 +3220,9 @@ test('remote (cloud) conversation populates Token HUD, top bar, turn badges, and
         const mSpan = /<span>([^<]*)<\/span>/.exec(this._html);
         if (mSpan) this.appendChild(makeNode('span', { text: mSpan[1] }));
       },
-      get innerHTML() { return this._html; },
+      get innerHTML() {
+        return this._html || children.map(c => `<${c.tagName}>${c.innerHTML}</${c.tagName}>`).join('') || this._text;
+      },
       get firstChild() { return children[0] || null; },
       get lastElementChild() { return children[children.length - 1] || null; },
       appendChild(c) { c.parentElement = this; c.parentNode = this; children.push(c); return c; },

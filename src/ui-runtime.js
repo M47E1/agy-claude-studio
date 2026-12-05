@@ -122,7 +122,7 @@
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
       .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar,
-      .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-rim-progress, .ag-cs-hud-footer-chip,
+      .ag-cs-hud-top-bar, .ag-cs-quota-floating-tip, .ag-cs-hud-bottom-bar, .ag-cs-hud-rim-progress, .ag-cs-hud-footer-chip,
       .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap,
       .ag-cs-quota-chat-card, #ag-cs-settings-sec, #ag-cs-theme-selector, #ag-cs-theme-dropdown,
       .ag-th-top-bar, .ag-th-bottom-bar, .ag-th-rim-progress, .ag-th-footer-chip, .ag-th-popover,
@@ -2331,6 +2331,8 @@
   let quotaFeedbackTimer = null;
   let openPopover = null;
   let openPopoverAnchor = null;
+  let quotaTip = null;
+  let quotaTipOwner = null;
   let openPopoverCascadeId = '';
   let activeHudTab = 'breakdown';
 
@@ -2852,17 +2854,18 @@
         ? data
         : { ...(data || {}), maxContextTokens: knownMax || Number(data?.maxContextTokens || 256000) };
     if (typeof usageCore.computeRingTelemetry === 'function') {
-      return {
-        ring: usageCore.computeRingTelemetry({
-          activeInfo: effectiveInfo,
-          quotaInfo: activeQuota,
-          draftTokens: draftEst.tokens,
-          ringMode: resolveEffectiveRingMode(cfg.ringMode),
-          knownLimits: knownMax > 0 ? { maxContextTokens: knownMax } : null,
-        }),
-        draftEst,
-        activeQuota,
-      };
+      const ring = usageCore.computeRingTelemetry({
+        activeInfo: effectiveInfo,
+        quotaInfo: activeQuota,
+        draftTokens: draftEst.tokens,
+        ringMode: resolveEffectiveRingMode(cfg.ringMode),
+        knownLimits: knownMax > 0 ? { maxContextTokens: knownMax } : null,
+      });
+      // Normalized quota data is cached; countdown text must follow the current time.
+      for (const bucket of [ring.dualQuota?.inner, ring.dualQuota?.outer]) {
+        if (bucket) bucket.resetIn = fmtBucketReset(bucket);
+      }
+      return { ring, draftEst, activeQuota };
     }
     const maxTokens = Number(effectiveInfo?.maxContextTokens || 256000);
     const usedTokens = Number(data?.contextUsed || 0) + draftEst.tokens;
@@ -4409,6 +4412,46 @@
     }
   }
 
+  function ringDasharray(radius, pct) {
+    const length = 2 * Math.PI * Number(radius);
+    return `${(pct * length / 100).toFixed(2)} ${length.toFixed(2)}`;
+  }
+
+  function quotaCircle(center, radius, pct, color, cls, bucket) {
+    const circle = `cx="${center}" cy="${center}" r="${radius}" fill="none" stroke-width="2.2"`;
+    const ink = bucket ? ` data-quota-level="${bucket.level}" data-ring-window="${bucket.window}"` : '';
+    return `<circle ${circle} stroke="var(--ag-cs-heat-empty)"/><circle ${circle} class="${cls}"${ink} stroke="${color}" stroke-opacity="${pct > 0 ? 1 : 0}" stroke-dasharray="${ringDasharray(radius, pct)}" stroke-linecap="round"/>`;
+  }
+
+  function singleRingSvg(pct, color, bucket) {
+    return `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">${quotaCircle(8, 5.5, pct, color, 'ag-cs-ring-fill', bucket)}</svg>`;
+  }
+
+  function dualRingSvg({ outer, inner }, metric = 'remainingPct') {
+    return `<svg viewBox="0 0 22 22" width="22" height="22" aria-hidden="true">${quotaCircle(11, '8.6', outer[metric], outer.color, 'ag-cs-ring-fill ag-cs-ring-outer', outer)}${quotaCircle(11, '5.0', inner[metric], inner.color, 'ag-cs-ring-inner', inner)}</svg>`;
+  }
+
+  function quotaTag(bucket, ui) {
+    return bucket.window === '5h' ? ui.quota5hTag : bucket.window === 'weekly' ? ui.quota7dTag : ui.quotaFallbackWindowLabel;
+  }
+
+  function compactQuotaHtml(buckets, ui) {
+    return buckets.map((b) => `<span data-quota-level="${b.level}">${escapeHtml(quotaTag(b, ui))} ${Math.round(b.remainingPct)}%</span>`).join(' · ');
+  }
+
+  function quotaAccent(remaining, window) {
+    const ink = remaining <= 10 ? 'danger' : remaining <= 30 ? 'warn' : window === '5h' ? 'inner' : 'outer';
+    return `var(--ag-cs-quota-${ink})`;
+  }
+
+  function quotaBucketBar(bucket, label, lang) {
+    const reset = fmtBucketReset(bucket, lang);
+    return `<div class="ag-cs-ctx-quota-bucket" data-quota-window="${bucket.window}">
+      <div class="ag-cs-ctx-quota-sub"><strong>${escapeHtml(label)}: ${bucket.remainingPct.toFixed(1)}%</strong>${reset ? `<span>${escapeHtml(reset)}</span>` : ''}</div>
+      <div class="ag-cs-ctx-quota-bar"><span style="width:${bucket.remainingPct}%;background:${quotaAccent(bucket.remainingPct, bucket.window)}"></span></div>
+    </div>`;
+  }
+
   function renderContextPopoverContent(pop, data, cascadeId) {
     const lang = getLang();
     const ui = uiText(lang);
@@ -4437,9 +4480,11 @@
       : '';
     const activeReset5h = fmtBucketReset(activeQuota?.b5h, lang);
     const activeResetWeek = fmtBucketReset(activeQuota?.bWeek, lang);
-    const quotaBadgeHtml =
-      activeQuota && typeof activeQuota.effectiveRemainingPct === 'number'
-        ? `<span class="ag-cs-ctx-quota-pill" style="color:${activeQuota.effectiveRemainingPct <= 10 ? '#dc3c3d' : activeQuota.effectiveRemainingPct <= 30 ? '#fbb315' : '#38bdf8'}">${escapeHtml(ui.quotaRemShort || 'Quota Rem')} ${activeQuota.effectiveRemainingPct.toFixed(1)}%${activeReset5h ? ' · ' + escapeHtml(activeReset5h) : activeResetWeek ? ' · ' + escapeHtml(activeResetWeek) : ''}</span>`
+    const windows = ring.dualQuota;
+    const quotaBadgeHtml = windows?.isDual
+      ? `<span class="ag-cs-ctx-quota-pill">${escapeHtml(ui.quotaRemShort)} ${compactQuotaHtml([windows.inner, windows.outer], ui)}</span>`
+      : activeQuota && typeof activeQuota.effectiveRemainingPct === 'number'
+        ? `<span class="ag-cs-ctx-quota-pill" style="color:${quotaAccent(activeQuota.effectiveRemainingPct)}">${escapeHtml(ui.quotaRemShort || 'Quota Rem')} ${activeQuota.effectiveRemainingPct.toFixed(1)}%${activeReset5h ? ' · ' + escapeHtml(activeReset5h) : activeResetWeek ? ' · ' + escapeHtml(activeResetWeek) : ''}</span>`
         : '';
     const statusBadgeHtml = data?.isRunning
       ? `<span class="ag-cs-ctx-live-pill">${escapeHtml(data.isThinking ? ui.thinkingEllipsis || 'Thinking…' : ui.streamingEllipsis || 'Streaming…')}</span>`
@@ -4708,11 +4753,13 @@
                 ${groups
                   .map((g) => {
                     const qPct = typeof g.effectiveRemainingPct === 'number' ? g.effectiveRemainingPct : 0;
-                    const qCol = qPct <= 10 ? '#dc3c3d' : qPct <= 30 ? '#fbb315' : '#257de0';
+                    const qCol = quotaAccent(qPct);
                     const isAct = activeQuota && activeQuota.groupName === g.groupName;
-                    const r5h = fmtBucketReset(g.b5h, lang);
-                    const rWeek = fmtBucketReset(g.bWeek, lang);
+                    const windows = usageCore.computeDualQuotaRings(g);
                     const isFallbackWin = Boolean(g.isPerModelFallback || g.bWeek?.window === 'unknown');
+                    const single = windows.inner || windows.outer || (isFallbackWin ? g.bWeek : null);
+                    const reset = fmtBucketReset(single, lang);
+                    const singleLabel = windows.inner ? ui.quota5hTag : windows.outer ? ui.weeklyLabel : ui.quotaFallbackWindowLabel;
                     const memberList = Array.isArray(g.memberFamilies) && g.memberFamilies.length > 1 ? g.memberFamilies : null;
                     const membersTip = memberList ? memberList.join(' · ') : '';
                     const membersBadge = memberList
@@ -4725,21 +4772,16 @@
                     return `
                       <div class="ag-cs-ctx-quota-row${isAct ? ' is-active' : ''}">
                         <div class="ag-cs-ctx-quota-top">
+                          ${windows.isDual ? dualRingSvg(windows) : ''}
                           <span><strong${membersTip ? ` title="${escapeHtml(membersTip)}"` : ''}>${escapeHtml(g.groupName)}</strong>${isAct ? ` <em class="ag-cs-ctx-active-tag">${escapeHtml(ui.activeTag || 'Active')}</em>` : ''}</span>
                           <span style="color:${qCol};font-weight:600">${escapeHtml(ui.remShort || 'Rem')} ${qPct.toFixed(1)}%</span>
                         </div>
-                        <div class="ag-cs-ctx-quota-bar"><span style="width:${Math.max(0, Math.min(100, qPct)).toFixed(1)}%;background:${qCol}"></span></div>
+                        ${windows.isDual
+                          ? `<div class="ag-cs-ctx-quota-buckets">${quotaBucketBar(windows.inner, ui.quota5hTag, lang)}${quotaBucketBar(windows.outer, ui.weeklyLabel, lang)}</div>`
+                          : `<div class="ag-cs-ctx-quota-bar"><span style="width:${Math.max(0, Math.min(100, qPct)).toFixed(1)}%;background:${qCol}"></span></div>
                         <div class="ag-cs-ctx-quota-sub">
-                          <span>${
-                            g.b5h && !g.b5h.disabled
-                              ? `5h: ${g.b5h.remainingPct.toFixed(1)}% (${escapeHtml(r5h || '—')})`
-                              : g.bWeek && isFallbackWin
-                              ? `${escapeHtml(ui.quotaFallbackWindowLabel || 'Quota')}: ${g.bWeek.remainingPct.toFixed(1)}%${rWeek ? ` (${escapeHtml(rWeek)})` : ''}`
-                              : g.bWeek
-                              ? `${escapeHtml(ui.weeklyLabel || 'Weekly')}: ${g.bWeek.remainingPct.toFixed(1)}% (${escapeHtml(rWeek || '—')})`
-                              : ''
-                          }</span>${membersBadge}
-                        </div>
+                          <span>${typeof single?.remainingPct === 'number' ? `${escapeHtml(singleLabel)}: ${single.remainingPct.toFixed(1)}%${reset ? ` (${escapeHtml(reset)})` : ''}` : ''}</span>${membersBadge}
+                        </div>`}
                       </div>
                     `;
                   })
@@ -6154,6 +6196,128 @@
     return cfg.hudTopBar === true || cfg.hudBottomBar === true || cfg.hudRimProgress === true;
   }
 
+  function hideQuotaTip(owner) {
+    if (owner && owner !== quotaTipOwner) return;
+    quotaTip?.remove();
+    quotaTip = quotaTipOwner = null;
+  }
+
+  function closeDetachedHudOverlays() {
+    if (openPopover && (!openPopover.isConnected || !openPopoverAnchor?.isConnected)) closeContextPopover();
+    if (quotaTipOwner && !quotaTipOwner.isConnected) hideQuotaTip();
+  }
+
+  function showQuotaTip(btn) {
+    const text = btn.getAttribute('data-quota-tip');
+    if (!text || !btn.isConnected || destroyed) return;
+    if (!quotaTip) {
+      quotaTip = document.createElement('div');
+      quotaTip.className = 'ag-cs-quota-floating-tip';
+      quotaTip.setAttribute('data-ag-no-i18n', '');
+      quotaTip.setAttribute('aria-hidden', 'true'); // The button already names both windows.
+      document.body.appendChild(quotaTip);
+    }
+    quotaTipOwner = btn;
+    quotaTip.textContent = text;
+    const anchor = btn.getBoundingClientRect();
+    const box = quotaTip.getBoundingClientRect();
+    const above = anchor.top - box.height - 5 >= 8;
+    quotaTip.style.bottom = above ? window.innerHeight - anchor.top + 5 + 'px' : 'auto';
+    quotaTip.style.top = above ? 'auto' : Math.max(8, Math.min(window.innerHeight - 8 - box.height, anchor.bottom + 5)) + 'px';
+    quotaTip.style.setProperty('--ag-cs-tip-mid', (anchor.left + anchor.width / 2 - 8) + 'px');
+  }
+
+  function createTopHud(card) {
+    const bar = document.createElement('div');
+    bar.className = 'ag-cs-hud-top-bar';
+    bar.setAttribute('data-ag-no-i18n', '');
+    function add(parent, tag, cls) {
+      const el = document.createElement(tag);
+      if (cls) el.className = cls;
+      return parent.appendChild(el);
+    }
+    const track = add(bar, 'div', 'ag-cs-hud-top-track');
+    const segments = ['#3b82f6', '#a855f7', '#10b981', '#f59e0b', '#64748b', '#ec4899'].map(color => {
+      const segment = add(track, 'span');
+      segment.style.background = color;
+      return segment;
+    });
+    const row = add(bar, 'div', 'ag-cs-hud-top-row');
+    const primary = add(row, 'span', 'ag-cs-hud-rem');
+    const secondary = add(row, 'span'), cache = add(row, 'span'), speed = add(row, 'span');
+    const compact = add(row, 'button', 'ag-cs-hud-compact-btn');
+    compact.setAttribute('type', 'button');
+    compact.setAttribute('data-hud-compact-btn', '1');
+    compact.textContent = '/compact';
+    compact.addEventListener('click', ev => { ev.stopPropagation(); fillCompactCommand(card); });
+    bar.addEventListener('click', ev => {
+      if (ev.target?.closest?.('[data-hud-quota-btn], [data-hud-compact-btn]')) return;
+      ev.stopPropagation();
+      openContextPopover(bar, resolveCardConvoData(card), 'breakdown');
+    });
+    bar._agCsHud = { row, segments, primary, secondary, cache, speed, compact, quota: null };
+    if (typeof card.insertBefore === 'function') card.insertBefore(bar, card.firstChild);
+    else card.appendChild(bar);
+    return bar;
+  }
+
+  function syncTopQuota(hud, card, buckets, windows, ui, key) {
+    let btn = hud.quota;
+    if (!buckets.length) {
+      if (btn) {
+        hideQuotaTip(btn);
+        if (openPopoverAnchor === btn) closeContextPopover();
+        btn.remove();
+        hud.quota = null;
+        hud.row.removeAttribute('data-hud-quota');
+      }
+      return;
+    }
+    if (!btn) {
+      btn = hud.quota = document.createElement('button');
+      btn.className = 'ag-cs-hud-quota-pill';
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('data-hud-quota-btn', '1');
+      btn.addEventListener('mouseenter', () => showQuotaTip(btn));
+      btn.addEventListener('focus', () => showQuotaTip(btn));
+      btn.addEventListener('mouseleave', () => hideQuotaTip(btn));
+      btn.addEventListener('blur', () => hideQuotaTip(btn));
+      btn.addEventListener('keydown', ev => { if (ev.key === 'Escape') hideQuotaTip(btn); });
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        hideQuotaTip(btn);
+        if (!btn.isConnected || destroyed) return;
+        openContextPopover(btn, resolveCardConvoData(card), 'quotas');
+      });
+      hud.row.insertBefore(btn, hud.compact);
+      hud.row.setAttribute('data-hud-quota', '1');
+    }
+    if (btn._agCsQuotaKey === key) return;
+    btn._agCsQuotaKey = key;
+    const tip = buckets.map(b => ui.quotaTipRow(b)).join('\n');
+    btn.setAttribute('data-quota-tip', tip);
+    btn.setAttribute('aria-label', ui.tabQuotas + ': ' + tip);
+    if (quotaTipOwner === btn && quotaTip.textContent !== tip) quotaTip.textContent = tip;
+    if (btn._agCsRingCount !== buckets.length) {
+      btn._agCsRingCount = buckets.length;
+      btn.innerHTML = (windows?.isDual ? dualRingSvg(windows) : singleRingSvg(buckets[0].remainingPct, buckets[0].color, buckets[0]))
+        + `<span>${compactQuotaHtml(buckets, ui)}</span>`;
+      return;
+    }
+    btn.querySelectorAll('circle[data-quota-level]').forEach((arc, i) => {
+      const b = buckets[buckets.length - 1 - i]; // SVG paints weekly first; labels start with 5h.
+      arc.setAttribute('stroke', b.color);
+      arc.setAttribute('stroke-opacity', b.remainingPct > 0 ? '1' : '0');
+      arc.setAttribute('stroke-dasharray', ringDasharray(arc.getAttribute('r'), b.remainingPct));
+      arc.setAttribute('data-quota-level', b.level);
+      arc.setAttribute('data-ring-window', b.window);
+    });
+    btn.querySelectorAll('span[data-quota-level]').forEach((label, i) => {
+      label.setAttribute('data-quota-level', buckets[i].level);
+      label.textContent = quotaTag(buckets[i], ui) + ' ' + Math.round(buckets[i].remainingPct) + '%';
+    });
+  }
+
   function syncSurroundHud(card, footer, data, precomputedTelemetry = null) {
     const inputBox = card?.closest?.('[data-testid="agent-input-box"]');
     const composerShell = card?.closest?.('#antigravity\\.agentSidePanelInputBox') || card?.parentElement;
@@ -6185,18 +6349,7 @@
     // 1. Top HUD Bar (.ag-cs-hud-top-bar)
     let topBar = card.querySelector('.ag-cs-hud-top-bar');
     if (cfg.hudTopBar === true) {
-      if (!topBar) {
-        topBar = document.createElement('div');
-        topBar.className = 'ag-cs-hud-top-bar';
-        topBar.setAttribute('data-ag-no-i18n', '');
-        topBar.addEventListener('click', (ev) => {
-          if (ev.target && ev.target.closest && ev.target.closest('[data-hud-compact-btn]')) return;
-          ev.stopPropagation();
-          openContextPopover(topBar, resolveCardConvoData(card, d), 'breakdown');
-        });
-        if (typeof card.insertBefore === 'function') card.insertBefore(topBar, card.firstChild);
-        else card.appendChild(topBar);
-      }
+      if (!topBar) topBar = createTopHud(card);
       const topBarMode = cfg.hudTopBarMode === 'used' ? 'used' : 'remaining';
       const ctxRemPctRound = Math.round(ring.contextRemainingPct);
       const ctxUsedPctRound = Math.round(ring.contextUsedPct);
@@ -6205,42 +6358,41 @@
       if (lowCtxAttr) topBar.setAttribute('data-ctx-low', lowCtxAttr);
       else topBar.removeAttribute('data-ctx-low');
       const ctxColor = ctxRemPctRound <= 10 ? '#dc3c3d' : ctxRemPctRound <= 30 ? 'var(--ag-cs-warn-fg, #9a5b13)' : '#257de0';
-      const topKey = `${topBarMode}|${ctxRemPctRound}|${ctxUsedPctRound}|${lowCtxAttr}|${ring.remainingTokens}|${totalW}|${ring.usedTokens}|${d.sysTokens || 0}|${d.toolsTokens || 0}|${chatMsgs}|${d.toolResultsTokens || 0}|${d.overheadTokens || 0}|${draftEst.tokens}|${Math.round(d.cacheHitPct || 0)}|${topSpeed}|${lang}`;
+      const windows = ring.dualQuota;
+      const buckets = [];
+      const remaining = activeQuota?.effectiveRemainingPct;
+      if (cfg.hudTopBarQuota !== false && typeof remaining === 'number') {
+        if (windows?.inner) buckets.push(windows.inner);
+        if (windows?.outer) buckets.push(windows.outer);
+        if (!buckets.length) {
+          const level = remaining <= 10 ? 'danger' : remaining <= 30 ? 'warn' : 'ok';
+          buckets.push({ window: 'unknown', remainingPct: remaining, level,
+            color: level === 'danger' ? '#dc3c3d' : level === 'warn' ? '#fbb315' : '#257de0',
+            resetIn: fmtBucketReset(activeQuota.bWeek, lang) });
+        }
+      }
+      const quotaKey = buckets.map(b => `${b.window}:${b.remainingPct}:${b.resetIn}`).join('|');
+      const topKey = `${topBarMode}|${ctxRemPctRound}|${ctxUsedPctRound}|${lowCtxAttr}|${ring.remainingTokens}|${totalW}|${ring.usedTokens}|${d.sysTokens || 0}|${d.toolsTokens || 0}|${chatMsgs}|${d.toolResultsTokens || 0}|${d.overheadTokens || 0}|${draftEst.tokens}|${Math.round(d.cacheHitPct || 0)}|${topSpeed}|${lang}|${cfg.hudTopBarQuota}|${remaining}|${quotaKey}`;
       if (topBar.getAttribute('data-ag-cs-top-key') !== topKey) {
         topBar.setAttribute('data-ag-cs-top-key', topKey);
+        const hud = topBar._agCsHud;
         const draftSuffix = draftEst.tokens > 0 ? ` +${formatCompactK(draftEst.tokens)}` : '';
-        const primaryMetricHtml =
-          topBarMode === 'used'
-            ? `<span class="ag-cs-hud-rem" style="color:${ctxColor}">${escapeHtml(ui.usedWord || 'Used')} ${ctxUsedPctRound}% (${formatCompactK(ring.usedTokens)}${draftSuffix} / ${formatCompactK(totalW)})</span>`
-            : `<span class="ag-cs-hud-rem" style="color:${ctxColor}">${escapeHtml(ui.remShort || 'Rem')} ${ctxRemPctRound}% (${formatCompactK(ring.remainingTokens)} / ${formatCompactK(totalW)})</span>`;
-        const secondaryMetricHtml =
-          topBarMode === 'used'
-            ? `<span>${escapeHtml(ui.remShort || 'Rem')} ${formatCompactK(ring.remainingTokens)}</span>`
-            : `<span>${escapeHtml(ui.usedWord || 'Used')} ${formatCompactK(ring.usedTokens)}${draftSuffix}</span>`;
-        topBar.innerHTML = `
-          <div class="ag-cs-hud-top-track">
-            <span style="width:${pctOf(d.sysTokens)}%;background:#3b82f6"></span>
-            <span style="width:${pctOf(d.toolsTokens)}%;background:#a855f7"></span>
-            <span style="width:${pctOf(chatMsgs)}%;background:#10b981"></span>
-            <span style="width:${pctOf(d.toolResultsTokens)}%;background:#f59e0b"></span>
-            ${Number(d.overheadTokens || 0) > 0 ? `<span style="width:${pctOf(d.overheadTokens)}%;background:#64748b"></span>` : ''}
-            <span style="width:${pctOf(draftEst.tokens)}%;background:#ec4899"></span>
-          </div>
-          <div class="ag-cs-hud-top-row">
-            ${primaryMetricHtml}
-            ${secondaryMetricHtml}
-            <span>${escapeHtml(ui.cacheShort || 'Cache')} ${Math.round(d.cacheHitPct || 0)}%</span>
-            ${topSpeed > 0 ? `<span>⚡ ${topSpeed} tok/s</span>` : ''}
-            <button type="button" class="ag-cs-hud-compact-btn"${lowCtxAttr ? ` data-ctx-low="${lowCtxAttr}"` : ''} data-hud-compact-btn="1">/compact</button>
-          </div>
-        `;
-        const cBtn = topBar.querySelector('[data-hud-compact-btn]');
-        if (cBtn) {
-          cBtn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            fillCompactCommand(card);
-          });
-        }
+        const used = topBarMode === 'used';
+        const remLabel = ui.remShort || 'Rem', usedLabel = ui.usedWord || 'Used';
+        hud.primary.textContent = used
+          ? `${usedLabel} ${ctxUsedPctRound}% (${formatCompactK(ring.usedTokens)}${draftSuffix} / ${formatCompactK(totalW)})`
+          : `${remLabel} ${ctxRemPctRound}% (${formatCompactK(ring.remainingTokens)} / ${formatCompactK(totalW)})`;
+        hud.primary.style.color = ctxColor;
+        hud.secondary.textContent = used ? `${remLabel} ${formatCompactK(ring.remainingTokens)}` : `${usedLabel} ${formatCompactK(ring.usedTokens)}${draftSuffix}`;
+        hud.cache.textContent = `${ui.cacheShort || 'Cache'} ${Math.round(d.cacheHitPct || 0)}%`;
+        hud.speed.hidden = !(topSpeed > 0);
+        hud.speed.textContent = topSpeed > 0 ? `⚡ ${topSpeed} tok/s` : '';
+        [d.sysTokens, d.toolsTokens, chatMsgs, d.toolResultsTokens, d.overheadTokens, draftEst.tokens].forEach((value, i) => {
+          hud.segments[i].style.width = pctOf(value) + '%';
+        });
+        if (lowCtxAttr) hud.compact.setAttribute('data-ctx-low', lowCtxAttr);
+        else hud.compact.removeAttribute('data-ctx-low');
+        syncTopQuota(hud, card, buckets, windows, ui, lang + '|' + quotaKey);
       }
     } else if (topBar) {
       topBar.remove();
@@ -6259,7 +6411,13 @@
         });
         card.appendChild(botBar);
       }
-      const qPct = activeQuota && typeof activeQuota.effectiveRemainingPct === 'number' ? `${Math.round(activeQuota.effectiveRemainingPct)}%` : '';
+      const qPct = ring.dualQuota?.isDual
+        ? compactQuotaHtml([ring.dualQuota.inner, ring.dualQuota.outer], ui)
+        : ring.dualQuota?.inner
+        ? compactQuotaHtml([ring.dualQuota.inner], ui)
+        : activeQuota && typeof activeQuota.effectiveRemainingPct === 'number'
+        ? `${Math.round(activeQuota.effectiveRemainingPct)}%`
+        : '';
       const botKey = `${d.totalTokens}|${d.turns}|${d.calls}|${d.totalOutput}|${d.subagentTokens}|${qPct}|${lang}`;
       if (botBar.getAttribute('data-ag-cs-bot-key') !== botKey) {
         botBar.setAttribute('data-ag-cs-bot-key', botKey);
@@ -11510,10 +11668,7 @@
 
     const pct = Math.max(0, Math.min(100, ring.pct));
     const ringDisplay = ring.display === 'used' ? 'used' : 'remaining';
-    const r = 5.5;
-    const circ = 2 * Math.PI * r;
-    const dash = ((pct / 100) * circ).toFixed(2);
-    const fillOpacity = pct > 0 ? '1' : '0';
+    const dual = ring.mode === 'quota' && ring.dualQuota?.isDual ? ring.dualQuota : null;
     const color = ring.color;
     const strokeColor = color === '#fbb315' ? 'var(--ag-cs-warn-fg, #b45309)' : color;
     const pctRound = ring.pctRound;
@@ -11522,7 +11677,7 @@
     const usedStr = formatCompactK(ring.usedTokens);
     const ringTitle =
       typeof ui.ringTooltip === 'function'
-        ? ui.ringTooltip(remStr, maxStr, ring.contextRemainingPct.toFixed(1), usedStr, ring.contextUsedPct.toFixed(1), ring.quotaRemainingPct, ringDisplay)
+        ? ui.ringTooltip(remStr, maxStr, ring.contextRemainingPct.toFixed(1), usedStr, ring.contextUsedPct.toFixed(1), ring.quotaRemainingPct, ringDisplay, dual)
         : ringDisplay === 'used'
         ? `Used ${usedStr} / ${maxStr} (${ring.contextUsedPct.toFixed(1)}%) · Remaining ${remStr} (${ring.contextRemainingPct.toFixed(1)}%)`
         : `Remaining ${remStr} / ${maxStr} (${ring.contextRemainingPct.toFixed(1)}%) · Used ${usedStr} (${ring.contextUsedPct.toFixed(1)}%)`;
@@ -11532,40 +11687,47 @@
           ? 'danger'
           : 'warn'
         : '';
-    const ringKey = `${ring.mode}|${ringDisplay}|${lowCtxRingAttr}|${pctRound}|${dash}|${fillOpacity}|${strokeColor}|${ringTitle}`;
+    const graphicKey = dual
+      ? `${dual.outer.pct}|${dual.outer.color}|${dual.inner.pct}|${dual.inner.color}|${pctRound}`
+      : `${pct}|${strokeColor}`;
+    const ringKey = `${ring.mode}|${ringDisplay}|${lowCtxRingAttr}|${graphicKey}|${ringTitle}`;
 
     if (!ringBtn) {
       ringBtn = document.createElement('button');
       ringBtn.type = 'button';
       ringBtn.className = 'ag-cs-context-ring';
       ringBtn.setAttribute('data-ag-no-i18n', '');
-      ringBtn.setAttribute('data-ring-mode', ring.mode);
-      ringBtn.setAttribute('data-ring-display', ringDisplay);
-      if (lowCtxRingAttr) ringBtn.setAttribute('data-ctx-low', lowCtxRingAttr);
-      ringBtn.setAttribute('title', ringTitle);
-      ringBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="${r}" fill="none" stroke="var(--ag-cs-heat-empty)" stroke-width="2.2"/><circle class="ag-cs-ring-fill" cx="8" cy="8" r="${r}" fill="none" stroke="${strokeColor}" stroke-opacity="${fillOpacity}" stroke-width="2.2" stroke-dasharray="${dash} ${circ.toFixed(2)}" stroke-linecap="round"/></svg><span>${pctRound}%</span>`;
       ringBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const targetTab = isQuotaRingMode(cfg.ringMode) ? 'quotas' : 'breakdown';
         openContextPopover(ringBtn, resolveCardConvoData(card, d), targetTab);
       });
       footer.appendChild(ringBtn);
-      ringBtn.setAttribute('data-ag-cs-ring-key', ringKey);
-    } else if (ringBtn.getAttribute('data-ag-cs-ring-key') !== ringKey) {
+    }
+    if (ringBtn.getAttribute('data-ag-cs-ring-key') !== ringKey) {
       ringBtn.setAttribute('data-ag-cs-ring-key', ringKey);
       ringBtn.setAttribute('data-ring-mode', ring.mode);
       ringBtn.setAttribute('data-ring-display', ringDisplay);
       if (lowCtxRingAttr) ringBtn.setAttribute('data-ctx-low', lowCtxRingAttr);
       else ringBtn.removeAttribute('data-ctx-low');
       ringBtn.setAttribute('title', ringTitle);
-      const fillCircle = ringBtn.querySelector('.ag-cs-ring-fill');
-      const pctSpan = ringBtn.querySelector('span');
-      if (fillCircle) {
-        fillCircle.setAttribute('stroke', strokeColor);
-        fillCircle.setAttribute('stroke-opacity', fillOpacity);
-        fillCircle.setAttribute('stroke-dasharray', `${dash} ${circ.toFixed(2)}`);
+      if (ringBtn._agCsGraphicKey !== graphicKey) {
+        const updateSingle = !dual && ringBtn._agCsGraphicKey && !ringBtn.hasAttribute('data-ring-dual');
+        ringBtn._agCsGraphicKey = graphicKey;
+        const fill = updateSingle && ringBtn.querySelector('.ag-cs-ring-fill');
+        const label = updateSingle && ringBtn.querySelector('span');
+        if (fill && label) {
+          // Draft typing changes the context percentage frequently; keep its SVG mounted.
+          fill.setAttribute('stroke', strokeColor);
+          fill.setAttribute('stroke-opacity', pct > 0 ? '1' : '0');
+          fill.setAttribute('stroke-dasharray', ringDasharray(5.5, pct));
+          label.textContent = `${pctRound}%`;
+        } else {
+          if (dual) ringBtn.setAttribute('data-ring-dual', '1');
+          else ringBtn.removeAttribute('data-ring-dual');
+          ringBtn.innerHTML = `${dual ? dualRingSvg(dual, 'pct') : singleRingSvg(pct, strokeColor)}<span>${pctRound}%</span>`;
+        }
       }
-      if (pctSpan) pctSpan.textContent = `${pctRound}%`;
     }
     if (footer.getAttribute?.('data-ag-cs-has-hud-widgets') !== '1') {
       footer.setAttribute?.('data-ag-cs-has-hud-widgets', '1');
@@ -17503,7 +17665,7 @@
     if (!el || !el.closest) return false;
     return Boolean(
       el.closest(
-        '.ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
+        '.ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-ctx-popover, .ag-cs-quota-floating-tip, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
           SETTINGS_SEC_ID +
           ', #ag-claude-studio-css, #ag-claude-style-css'
       )
@@ -18084,9 +18246,6 @@
   function runSync() {
     if (destroyed) return;
     lastRunSyncAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    if (openPopover && (!openPopover.isConnected || !openPopoverAnchor || !openPopoverAnchor.isConnected)) {
-      closeContextPopover();
-    }
     if (openEffortPop && (!openEffortPop.isConnected || !openEffortAnchor || !openEffortAnchor.isConnected)) {
       closeEffortPopover();
     }
@@ -18107,6 +18266,8 @@
     syncStreamStepVisuals();
     syncWorkedForSummaries();
     syncComposers();
+    // A composer or its top bar may disappear in this very sync.
+    closeDetachedHudOverlays();
     syncPinnedStudioDock();
     syncToolbarPinnedPlugins();
     syncPluginsSubmenuPinButtons();
@@ -18544,6 +18705,7 @@
     const activeEd = getFocusedComposerEditor();
 
     if (type === 'scroll') {
+      if (quotaTip) hideQuotaTip();
       if (!activeEd) {
         if (anySmoothCaretVisible) queueSmoothCaret(false, false);
         return;
@@ -18589,6 +18751,7 @@
 
   function onWindowResize() {
     if (destroyed || pinnedDock.dispatchingHostResize) return;
+    hideQuotaTip();
     invalidateEffortCutCache();
     if (openFileMenu) closeFileLinkMenu();
     if (openPopover && openPopover.isConnected && openPopoverAnchor && openPopoverAnchor.isConnected) {
@@ -18814,6 +18977,8 @@
   }
   const observer = new MutationObserver((mutations) => {
     if (destroyed || mutations.length === 0) return;
+    // Also handle a host removal inside our own HUD, before ignoring plugin mutations.
+    closeDetachedHudOverlays();
     let hasRelevant = false;
     let hasNonCharData = false;
     let hasDockAttrOnly = false;
@@ -19597,6 +19762,7 @@
       teardownToolbarPinnedPlugins,
       closePeriodicSelector,
       closeContextPopover,
+      hideQuotaTip,
       closeEffortPopover,
       closeFileLinkMenu,
       clearFileLinkToast,

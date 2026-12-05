@@ -36,6 +36,7 @@ const ALL_OFF_CONFIG = {
   nativeContextRing: 'auto',
   turnBadges: false,
   hudTopBar: false,
+  hudTopBarQuota: false,
   hudBottomBar: false,
   hudRimProgress: false,
   effortSliderStyle: 'off',
@@ -804,7 +805,7 @@ test('dormancy classification accounts for every default and config validator', 
   const b = RUNTIME.indexOf('\n  }', a) + 4;
   const disabled = vm.runInNewContext(`(${RUNTIME.slice(a, b)})`);
   const passive = ['configSchemaVersion', 'pollIntervalMs', 'autoRelaunchWithCdp', 'exitOnHostClose',
-    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent', 'hudTopBarMode', 'compactPreset', 'compactCustomText',
+    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent', 'hudTopBarMode', 'hudTopBarQuota', 'compactPreset', 'compactCustomText',
     'pluginPageTranslate', 'i18nIgnoreSelectors', 'pinnedToolbarPlugins', 'receivePrerelease',
     'thoughtTranslate', 'thoughtAutoTranslate', 'thoughtAutoExpand'];
   for (const key of new Set([...Object.keys(cdp.DEFAULT_CONFIG), ...Object.keys(cdp.CONFIG_VALIDATORS)])) {

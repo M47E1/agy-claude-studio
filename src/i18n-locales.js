@@ -143,6 +143,10 @@
     activeTag: ['当前', '目前', '而家', 'Active', '使用中'],
     remShort: ['剩余', '剩餘', '剩餘', 'Rem', '残り'],
     weeklyLabel: ['周配额', '週配額', '週配額', 'Weekly', '週間'],
+    quota5hTag: ['5h', '5h', '5h', '5h', '5h'],
+    quota7dTag: ['7d', '7d', '7d', '7d', '7d'],
+    quota5hLabel: ['5小时', '5小時', '5個鐘', '5 hours', '5時間'],
+    quotaWeeklyLabel: ['每周', '每週', '每個禮拜', 'Weekly', '週間'],
     quotaFallbackWindowLabel: ['当前配额', '目前配額', '目前配額', 'Quota', 'クォータ'],
     popoverTitle: ['上下文窗口与 Token 监控', '上下文視窗與 Token 監控', '上下文視窗同 Token 監控', 'Context & Token HUD', 'コンテキスト＆Token HUD'],
     compactBtnTitle: ['向输入框填入 /compact 压缩上下文', '向輸入框填入 /compact 壓縮上下文', '填入 /compact 到輸入框壓縮上下文', 'Fill /compact into composer', '入力欄に /compact を入力して圧縮'],
@@ -584,10 +588,14 @@
         : lang === 'ja'
         ? `ツール結果サイズ順 (${tokFmt} tok)`
         : `Tool Results Leaderboard (${tokFmt} tok)`;
-    out.ringTooltip = (remStr, maxStr, remPctStr, usedStr, usedPctStr, quotaPct, display = 'remaining') => {
+    out.quotaTipRow = (bucket) => {
+      const label = bucket.window === '5h' ? out.quota5hLabel : bucket.window === 'weekly' ? out.quotaWeeklyLabel : out.quotaFallbackWindowLabel;
+      return `${label} · ${out.remShort} ${Math.round(bucket.remainingPct)}%${bucket.resetIn ? ` (${bucket.resetIn})` : ''}`;
+    };
+    out.ringTooltip = (remStr, maxStr, remPctStr, usedStr, usedPctStr, quotaPct, display = 'remaining', dualQuota) => {
       const isUsed = display === 'used';
       const quotaUsedPct = quotaPct != null ? Math.max(0, Math.min(100, 100 - quotaPct)) : null;
-      const qTip =
+      let qTip =
         quotaPct != null
           ? isUsed
             ? lang === 'zh-CN'
@@ -609,6 +617,7 @@
             ? ` · クォータ残 ${quotaPct.toFixed(1)}%`
             : ` · Quota Rem ${quotaPct.toFixed(1)}%`
           : '';
+      if (dualQuota?.isDual) qTip += `\n${out.quotaTipRow(dualQuota.inner)}\n${out.quotaTipRow(dualQuota.outer)}`;
       if (isUsed) {
         if (lang === 'zh-CN') return `已用 ${usedStr} / ${maxStr} (${usedPctStr}%) · 剩余可用 ${remStr} (${remPctStr}%)${qTip}`;
         if (lang === 'zh-TW') return `已用 ${usedStr} / ${maxStr} (${usedPctStr}%) · 剩餘可用 ${remStr} (${remPctStr}%)${qTip}`;

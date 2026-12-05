@@ -21,6 +21,7 @@
   "turnBadges": true,
   "hudTopBar": true,
   "hudTopBarMode": "remaining",
+  "hudTopBarQuota": true,
   "hudBottomBar": false,
   "hudRimProgress": false,
   "effortSliderStyle": "chatgpt",

@@ -547,6 +547,10 @@ html[data-ag-cs-style] {
   --ag-cs-data-7: #ad4040;
   --ag-cs-data-8: #326b67;
   --ag-cs-data-9: #65616c;
+  --ag-cs-quota-inner: #0d9488;
+  --ag-cs-quota-outer: #257de0;
+  --ag-cs-quota-warn: #b45309;
+  --ag-cs-quota-danger: #dc2626;
   --ag-cs-col-max: max(30vw, var(--max-conversation-width, 48rem));
 }
 html[data-ag-cs-style][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"],
@@ -562,6 +566,10 @@ html[data-ag-cs-style][data-ag-cs-palette="claude-dark"] {
   --ag-cs-data-7: #ef8585;
   --ag-cs-data-8: #83c8be;
   --ag-cs-data-9: #b8b3bf;
+  --ag-cs-quota-inner: #2dd4bf;
+  --ag-cs-quota-outer: #60a5fa;
+  --ag-cs-quota-warn: #fbb315;
+  --ag-cs-quota-danger: #f87171;
 }
 
 /* 1f. Forced-dark neutralization of host .theme-light Prism syntax & code block styles */
@@ -1902,6 +1910,15 @@ html[data-ag-cs-style][data-ag-cs-effort-slider="on"] [data-ag-cs-effort="extra"
   height: 14px;
   transform: rotate(-90deg);
 }
+.ag-cs-context-ring[data-ring-dual="1"] svg {
+  width: 22px;
+  height: 22px;
+}
+.ag-cs-ctx-quota-top svg,
+.ag-cs-hud-quota-pill svg {
+  flex: none;
+  transform: rotate(-90deg);
+}
 .ag-cs-context-ring[data-ctx-low="warn"] {
   background: transparent;
   color: var(--ag-cs-warn-fg, #9a5b13);
@@ -2852,6 +2869,22 @@ html[data-ag-cs-style] #ag-cs-settings-sec [data-ag-cs-row="palette"] [role="gro
   border-bottom: 1px dotted currentColor;
   cursor: help;
 }
+.ag-cs-ctx-quota-top > svg + span {
+  flex: 1;
+  min-width: 0;
+}
+.ag-cs-ctx-quota-buckets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 6px 12px;
+}
+.ag-cs-ctx-quota-bucket {
+  display: grid;
+  gap: 3px;
+}
+.ag-cs-ctx-quota-bucket strong {
+  color: var(--secondary-foreground);
+}
 .ag-cs-ctx-subagent-tag {
   color: #c084fc;
   font-weight: 600;
@@ -2991,6 +3024,9 @@ html[data-ag-cs-style] #ag-cs-settings-sec [data-ag-cs-row="palette"] [role="gro
   white-space: nowrap;
   font-size: 10.5px;
 }
+.ag-cs-hud-top-row[data-hud-quota="1"] {
+  flex-wrap: wrap;
+}
 .ag-cs-hud-top-row > span {
   min-width: 0;
   overflow: hidden;
@@ -3000,6 +3036,65 @@ html[data-ag-cs-style] #ag-cs-settings-sec [data-ag-cs-row="palette"] [role="gro
   font-weight: 600;
   flex-shrink: 0;
 }
+.ag-cs-hud-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 6px 0 2px;
+  border: 1px solid var(--ag-cs-border-1);
+  border-radius: 999px;
+  background: var(--ag-cs-pill-bg);
+  color: var(--secondary-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.ag-cs-hud-quota-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ag-cs-hud-quota-pill:focus-visible {
+  outline: 2px solid #257de0;
+  outline-offset: 2px;
+}
+.ag-cs-quota-floating-tip {
+  position: fixed;
+  left: 8px;
+  /* Keep both margins even when a countdown changes width during hover. */
+  transform: translateX(clamp(0px, calc(var(--ag-cs-tip-mid) - 50%), calc(100vw - 16px - 100%)));
+  z-index: 2147483647;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: #242424;
+  color: #fff;
+  box-shadow: 0 2px 8px #0004;
+  text-align: start;
+  white-space: pre;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  pointer-events: none;
+}
+@media (max-width: 240px) {
+  .ag-cs-quota-floating-tip { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+.ag-cs-ring-fill[data-quota-level="ok"] { stroke: var(--ag-cs-quota-outer); }
+.ag-cs-ring-fill[data-ring-window="5h"][data-quota-level="ok"],
+.ag-cs-ring-inner[data-quota-level="ok"] { stroke: var(--ag-cs-quota-inner); }
+.ag-cs-ring-fill[data-quota-level="warn"],
+.ag-cs-ring-inner[data-quota-level="warn"] { stroke: var(--ag-cs-quota-warn); }
+.ag-cs-ring-fill[data-quota-level="danger"],
+.ag-cs-ring-inner[data-quota-level="danger"] { stroke: var(--ag-cs-quota-danger); }
+.ag-cs-hud-quota-pill [data-quota-level="warn"],
+.ag-cs-hud-bottom-bar [data-quota-level="warn"],
+.ag-cs-ctx-quota-pill [data-quota-level="warn"] { color: var(--ag-cs-quota-warn); }
+.ag-cs-hud-quota-pill [data-quota-level="danger"],
+.ag-cs-hud-bottom-bar [data-quota-level="danger"],
+.ag-cs-ctx-quota-pill [data-quota-level="danger"] { color: var(--ag-cs-quota-danger); }
 .ag-cs-hud-compact-btn {
   height: 18px;
   padding: 0 6px;
