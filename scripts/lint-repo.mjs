@@ -314,6 +314,17 @@ export function checkLicense(source, file) {
     diagnostic(file, source, m.index, 'Use only MIT-compatible source and preserve its license notice.'));
 }
 
+const allowedRootDots = new Set(['.git', '.github', '.editorconfig', '.gitattributes', '.gitignore']);
+const scratchRootDirs = new Set(['tmp', 'temp', 'dist']);
+
+export function checkRootClutter(rootDir) {
+  return fs.readdirSync(rootDir, { withFileTypes: true })
+    .filter(({ name }) => !allowedRootDots.has(name))
+    .filter((entry) => entry.name.startsWith('.') || (entry.isDirectory() && scratchRootDirs.has(entry.name.toLowerCase())))
+    .map(({ name }) => name + ':1: Remove temporary/scratch files from the repository root; use os.tmpdir() instead.')
+    .sort();
+}
+
 export function runAllLintChecks(rootDir = ROOT_DIR) {
   const read = (file) => fs.readFileSync(path.join(rootDir, file), 'utf8');
   const src = SOURCE_DIRS.flatMap((dir) => walk(rootDir, dir));
@@ -340,6 +351,7 @@ export function runAllLintChecks(rootDir = ROOT_DIR) {
     ['test', () => scan(tests.filter((f) => /^test\/[^/]+\.test\.mjs$/.test(f)), checkTempDirs)],
     ['skills', () => scan(skills, (source, file) => checkSkill(source, file, cdp()))],
     ['README.md', () => [...scan(['README.md', 'README.zh-CN.md', 'sidecars/studio/main.mjs', 'sidecars/studio/index.html', ...skills], checkCopy), ...scan(allSource, checkLicense)]],
+    ['.', () => checkRootClutter(rootDir)],
   ];
   return groups.flatMap(([file, check]) => {
     try { return check(); } catch (e) {
@@ -355,6 +367,6 @@ if (isDirectMain) {
     for (const message of violations) console.error(message);
     process.exitCode = 1;
   } else {
-    console.log('Repository lint: all 11 checks passed.');
+    console.log('Repository lint: all 12 checks passed.');
   }
 }

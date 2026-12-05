@@ -24,8 +24,8 @@ git checkout -b feat/your-change upstream/dev
 ## 3. 验证与开发准则
 
 - 提交前在 Node.js `>= 22` 运行 `npm run lint && npm test`（改动 `.cs` 文件时同步运行 `npm run build:installer`）。所有依赖、CSS 性能、C# 5、配置一致性与凭据隔离等硬规则均由 `npm run lint` 自动守护。
-- 无法被自动检查覆盖的判断准则（许可证来源、真机 Antigravity E2E 与卸载还原、`:has()` 冷重启压测、React DOM 无损、窄侧栏视觉与文案克制）见 [AGENTS.md](AGENTS.md)。
+- 改动 UI 或运行时，请在真实 Antigravity 窗口验证受影响的功能，并确认关闭开关、停用插件后都能恢复原样。
 
 ## 4. AI 辅助贡献
 
-欢迎使用 AI 工具辅助开发：请确保已阅读 [AGENTS.md](AGENTS.md)，在 PR 模板如实勾选 AI 声明，亲自审阅全部 diff 并完成真实 Antigravity 窗口验证；单个 PR 保持聚焦。
+欢迎使用 AI 工具辅助开发：请在 PR 模板如实勾选 AI 声明，亲自审阅全部 diff 并完成上节要求的验证；单个 PR 保持聚焦。

@@ -91,15 +91,72 @@ function inspectSelector(selector, report) {
   }
 }
 
+const cssStringsOrComments = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g;
+
+function inspectHtmlGates(selector, report) {
+  // Combinators and selector-list commas end a compound. Pseudo-class arguments
+  // have their own compounds: a gate in :not(...) must not satisfy the outer html.
+  const parents = [];
+  let compound = null, attrStart = -1;
+  function finish() {
+    if (compound?.on && !compound.gated) {
+      report(compound.at, 'Gate html[data-ag-cs-*="on"] rules with html[data-ag-cs-style] so disable/teardown disengages cleanly.');
+    }
+    compound = null;
+  }
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|[\w-]+|\s+|\|\||[\s\S]/g;
+  for (const { 0: token, index } of selector.matchAll(tokens)) {
+    if (token.startsWith('/*')) continue;
+    if (attrStart !== -1) {
+      if (token === ']') {
+        if (compound.html) {
+          const attr = selector.slice(attrStart, index + 1).replace(cssStringsOrComments, (s) => s.startsWith('/') ? ' ' : s);
+          if (/^\[\s*data-ag-cs-style\s*\]$/i.test(attr)) compound.gated = true;
+          if (/^\[\s*data-ag-cs-[\w-]+\s*=\s*(?:"on"|'on'|on)\s*(?:[is]\s*)?\]$/i.test(attr)) compound.on = true;
+        }
+        attrStart = -1;
+      }
+    } else if (token === '(') {
+      parents.push(compound);
+      compound = null;
+    } else if (token === ')') {
+      finish();
+      compound = parents.pop() || null;
+    } else if (/^(?:\s+|[,>+~]|\|\|)$/.test(token)) {
+      finish();
+    } else {
+      compound ||= { html: /^html$/i.test(token), at: index };
+      if (token === '[') attrStart = index;
+    }
+  }
+  finish();
+}
+
 export function checkCss(source, file = 'src/style.css') {
   const errors = [];
-  const css = source.replace(/\/\*[\s\S]*?\*\//g, blank);
-  for (const m of css.matchAll(/([^{};]+)\{/g)) {
-    const selector = m[1];
+  const css = source.replace(cssStringsOrComments, (s) => s.startsWith('/*') ? blank(s) : s);
+  // Quotes may contain rule delimiters. Keep offsets into the original stylesheet.
+  const structure = css.replace(cssStringsOrComments, blank);
+  // Scan selector spans linearly between { } ; delimiters so long blanked strings never backtrack.
+  let segStart = 0;
+  for (let i = 0; i < structure.length; i++) {
+    const ch = structure[i];
+    if (ch === '}' || ch === ';') {
+      segStart = i + 1;
+      continue;
+    }
+    if (ch !== '{') continue;
+    const mIndex = segStart;
+    const end = i;
+    segStart = i + 1;
+    if (end <= mIndex) continue;
+    const selector = css.slice(mIndex, end);
     if (selector.trimStart().startsWith('@')) continue;
-    const report = (i, hint) => errors.push(diagnostic(file, source, m.index + i, hint));
+    const report = (at, hint) => errors.push(diagnostic(file, source, mIndex + at, hint));
+    inspectHtmlGates(source.slice(mIndex, end), report);
     inspectSelector(selector, report);
-    const body = css.slice(m.index + m[0].length, css.indexOf('}', m.index + m[0].length));
+    const closeIdx = structure.indexOf('}', end + 1);
+    const body = css.slice(end + 1, closeIdx === -1 ? css.length : closeIdx);
     const star = /(?:^|[\s,>+~])(\*)\s*(?=,|$)/g;
     for (const u of selector.matchAll(star)) {
       if (/(?:^|;)\s*scrollbar-width\s*:/i.test(body) ||

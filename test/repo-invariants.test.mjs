@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import cdp from '../src/cdp.js';
 import { createRealTempDir } from './helpers/tmp-dir.mjs';
 import {
-  runAllLintChecks, checkPackage, checkImports, checkSyntax, checkCss, checkCSharp,
+  runAllLintChecks, checkRootClutter, checkPackage, checkImports, checkSyntax, checkCss, checkCSharp,
   checkForbiddenApi, checkSlotStyles, checkConfig, checkRendererPayload, checkAllOff,
   checkI18nCompat, checkUpstream, checkTempDirs, checkSkill, checkCopy, checkLicense,
 } from '../scripts/lint-repo.mjs';
@@ -16,6 +16,41 @@ const read = (file) => fs.readFileSync(path.join(ROOT_DIR, file), 'utf8');
 
 test('the checkout passes every repository lint check', () => {
   assert.deepEqual(runAllLintChecks(ROOT_DIR), []);
+});
+
+test('root clutter check allows repository metadata and only checks top-level entries', (t) => {
+  const root = createRealTempDir('studio-lint-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const name of ['.git', '.github', 'src', 'src/.v', 'src/tmp']) fs.mkdirSync(path.join(root, name));
+  for (const name of ['.editorconfig', '.gitattributes', '.gitignore', 'README.md', 'tmp']) fs.writeFileSync(path.join(root, name), '');
+  assert.deepEqual(checkRootClutter(root), []);
+});
+
+test('root clutter check reports each scratch directory and unexpected dot entry', (t) => {
+  const root = createRealTempDir('studio-lint-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dirs = ['.v', '.verify-status', '.tmp', '.cache', 'tmp', 'temp', 'dist'];
+  for (const dir of dirs) fs.mkdirSync(path.join(root, dir));
+  fs.writeFileSync(path.join(root, '.status'), '');
+  assert.deepEqual(checkRootClutter(root), [...dirs, '.status'].sort().map((name) =>
+    name + ':1: Remove temporary/scratch files from the repository root; use os.tmpdir() instead.'));
+});
+
+test('an enabled html feature requires the style gate directly on that same html', () => {
+  const hint = 'Gate html[data-ag-cs-*="on"] rules with html[data-ag-cs-style] so disable/teardown disengages cleanly.';
+  for (const selector of [
+    'html[data-ag-cs-foo="on"] .x', 'html[data-ag-cs-foo="on"] [data-ag-cs-style] .x',
+    '[data-ag-cs-style] html[data-ag-cs-foo="on"]', 'html:not([data-ag-cs-style])[data-ag-cs-foo="on"]',
+    'html[data-ag-cs-style] .ok, html[data-ag-cs-foo="on"] .x', ':is(html[data-ag-cs-foo="on"]) .x',
+    'html[data-note=";{} [data-ag-cs-style]"][data-ag-cs-foo="on"]',
+  ]) {
+    assert.deepEqual(checkCss('@media screen {\n' + selector + ' {}\n}'), ['src/style.css:2: ' + hint], selector);
+  }
+  for (const selector of [
+    'html[data-ag-cs-style][data-ag-cs-foo="on"] .x', "html[data-ag-cs-foo='on']:hover[data-ag-cs-style]",
+    'html[data-ag-cs-foo=on]/* adjacent */[data-ag-cs-style]', 'html[data-ag-cs-composer="off"] .x',
+    '.html[data-ag-cs-foo="on"]', 'html .child[data-ag-cs-foo="on"]', '[title=\'html[data-ag-cs-foo="on"]\']',
+  ]) assert.deepEqual(checkCss(selector + ' {}'), [], selector);
 });
 
 test('package runtime floor and both dependency sections are enforced', () => {
