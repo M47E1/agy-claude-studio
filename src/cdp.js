@@ -764,18 +764,26 @@ function resolvePortCandidates() {
   ];
 }
 
+function parseValidPort(raw) {
+  const digits = raw.trim();
+  if (!/^\d+$/.test(digits)) return null;
+  const port = Number(digits);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
 function readActivePorts() {
-  if (process.env.AG_CDP_PORT) {
-    const envPort = parseInt(process.env.AG_CDP_PORT, 10);
-    return Number.isInteger(envPort) && envPort > 0 ? [envPort] : [];
+  const raw = process.env.AG_CDP_PORT;
+  if (raw && raw.trim()) {
+    const envPort = parseValidPort(raw);
+    return envPort === null ? [] : [envPort];
   }
   const ports = [];
   const seen = new Set();
   for (const candidate of resolvePortCandidates()) {
     try {
       const text = fs.readFileSync(candidate, 'utf8');
-      const port = parseInt(text.split(/\r?\n/)[0].trim(), 10);
-      if (Number.isInteger(port) && port > 0 && !seen.has(port)) {
+      const port = parseValidPort(text.split(/\r?\n/)[0]);
+      if (port !== null && !seen.has(port)) {
         seen.add(port);
         ports.push(port);
       }
@@ -1962,7 +1970,7 @@ function activateAntigravityWindow(opts = {}) {
 }
 
 function launchAntigravityWithCdp(opts = {}) {
-  const cdpPort = Number.isInteger(opts.port) && opts.port >= 0 ? opts.port : 0;
+  const cdpPort = Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535 ? opts.port : 0;
   const flag = `--remote-debugging-port=${cdpPort}`;
   const detectFn = typeof opts.detectProcess === 'function' ? opts.detectProcess : detectAntigravityProcess;
   const removePortFileFn =

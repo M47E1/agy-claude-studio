@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Management;
 using System.Net.Http;
@@ -417,14 +418,31 @@ namespace AgyClaudeStudio
             return Path.Combine(appData, "Antigravity", "DevToolsActivePort");
         }
 
+        public static bool IsValidPort(int port)
+        {
+            return port >= 1 && port <= 65535;
+        }
+
+        public static bool TryParsePort(string raw, out int port)
+        {
+            port = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string digits = raw.Trim();
+            foreach (char c in digits)
+            {
+                if (c < '0' || c > '9') return false;
+            }
+            return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out port) && IsValidPort(port);
+        }
+
         public static int? ReadPort(int? overridePort)
         {
-            if (overridePort.HasValue && overridePort.Value > 0) return overridePort.Value;
+            if (overridePort.HasValue) return IsValidPort(overridePort.Value) ? overridePort : null;
             string envPort = Environment.GetEnvironmentVariable("AG_CDP_PORT");
-            if (!string.IsNullOrEmpty(envPort))
+            int p;
+            if (!string.IsNullOrWhiteSpace(envPort))
             {
-                int p;
-                if (int.TryParse(envPort.Trim(), out p) && p > 0) return p;
+                return TryParsePort(envPort, out p) ? (int?)p : null;
             }
             try
             {
@@ -432,8 +450,7 @@ namespace AgyClaudeStudio
                 if (!File.Exists(portFile)) return null;
                 string[] lines = File.ReadAllLines(portFile, Encoding.UTF8);
                 if (lines.Length == 0) return null;
-                int p;
-                if (int.TryParse(lines[0].Trim(), out p) && p > 0) return p;
+                if (TryParsePort(lines[0], out p)) return p;
             }
             catch { }
             return null;
@@ -1383,7 +1400,7 @@ namespace AgyClaudeStudio
                 }
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = target;
-                psi.Arguments = "--remote-debugging-port=" + Math.Max(0, port);
+                psi.Arguments = "--remote-debugging-port=" + (IsValidPort(port) ? port : 0);
                 psi.WorkingDirectory = Path.GetDirectoryName(target);
                 psi.UseShellExecute = true;
                 Process.Start(psi);
@@ -1398,7 +1415,7 @@ namespace AgyClaudeStudio
         public static bool TryCloseBrowserViaCdp(int? overridePort)
         {
             int? activePort = ReadPort(overridePort);
-            if (!activePort.HasValue || activePort.Value <= 0) return false;
+            if (!activePort.HasValue || !IsValidPort(activePort.Value)) return false;
             try
             {
                 string verUrl = string.Format("http://127.0.0.1:{0}/json/version", activePort.Value);

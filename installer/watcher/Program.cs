@@ -131,12 +131,12 @@ namespace AgyClaudeStudio.Watcher
                 else if (a == "--cdp-port" && i + 1 < args.Length)
                 {
                     int p;
-                    if (int.TryParse(args[++i], out p) && p > 0) overridePort = p;
+                    overridePort = CdpHelper.TryParsePort(args[++i], out p) ? p : 0;
                 }
                 else if (a.StartsWith("--cdp-port=", StringComparison.Ordinal))
                 {
                     int p;
-                    if (int.TryParse(a.Substring("--cdp-port=".Length), out p) && p > 0) overridePort = p;
+                    overridePort = CdpHelper.TryParsePort(a.Substring("--cdp-port=".Length), out p) ? p : 0;
                 }
                 else if (a == "--out" && i + 1 < args.Length) outFile = args[++i];
                 else if (a == "--startup-grace" && i + 1 < args.Length)

@@ -477,6 +477,61 @@ test('cdp exports STARTUP_GRACE_SECONDS = 90 and safe activateAntigravityWindow 
   }
 });
 
+test('CDP discovery validates complete port numbers and only falls back for a blank override', () => {
+  const dir = createRealTempDir('agy-cdp-ports-');
+  const dirKeys = ['HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME'];
+  const keys = [...dirKeys, 'AG_CDP_PORT'];
+  const saved = keys.map((key) => process.env[key]);
+  const modulePath = require.resolve('../src/cdp.js');
+  const cached = require.cache[modulePath];
+  try {
+    for (const key of dirKeys) process.env[key] = dir;
+    // The module resolves its primary port-file path at load time.
+    delete require.cache[modulePath];
+    const isolated = require(modulePath);
+    const appData = process.platform === 'darwin' ? path.join(dir, 'Library', 'Application Support') : dir;
+    const file = path.join(appData, 'Antigravity', 'DevToolsActivePort');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    function check(expected, message) {
+      assert.deepEqual(isolated.readActivePorts(), expected === null ? [] : [expected], message);
+      assert.equal(isolated.readPort(), expected, message);
+    }
+    const cases = [
+      ['1', 1], ['65535', 65535], [' 009222 ', 9222],
+      ['0', null], ['-1', null], ['65536', null], ['70000', null], ['9222abc', null],
+      ['+9222', null], ['９２２２', null],
+    ];
+    fs.writeFileSync(file, '9333\n');
+    for (const [raw, expected] of [...cases, ['', 9333], [' \t ', 9333]]) {
+      process.env.AG_CDP_PORT = raw;
+      check(expected, 'AG_CDP_PORT: ' + JSON.stringify(raw));
+    }
+    delete process.env.AG_CDP_PORT;
+    for (const [raw, expected] of [...cases, ['', null], [' \t ', null]]) {
+      fs.writeFileSync(file, raw + '\r\n9222\n');
+      check(expected, 'DevToolsActivePort: ' + JSON.stringify(raw));
+    }
+  } finally {
+    require.cache[modulePath] = cached;
+    keys.forEach((key, i) => {
+      if (saved[i] === undefined) delete process.env[key];
+      else process.env[key] = saved[i];
+    });
+    cleanupTempDir(dir);
+  }
+});
+
+test('CDP launch uses port zero for invalid launch flags', () => {
+  for (const [port, expected] of [[0, 0], [-1, 0], [1, 1], [65535, 65535], [65536, 0], [70000, 0], ['9222abc', 0]]) {
+    let args;
+    cdp.launchAntigravityWithCdp({
+      port, appPath: '/fake/Antigravity', skipPortCleanup: true,
+      spawn: (_cmd, argv) => { args = argv; },
+    });
+    assert.ok(args.includes('--remote-debugging-port=' + expected), 'port: ' + port);
+  }
+});
+
 test('launchAntigravityWithCdp cleans stale port file only when not running and skipPortCleanup is false', () => {
   let removedCount = 0;
   let spawnedArgs = null;

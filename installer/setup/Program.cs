@@ -2482,7 +2482,7 @@ namespace AgyClaudeStudio.Installer
                 else if (a == "--cdp-port" && i + 1 < args.Length)
                 {
                     int p;
-                    if (int.TryParse(args[++i], out p) && p > 0) opts.CdpPort = p;
+                    opts.CdpPort = CdpHelper.TryParsePort(args[++i], out p) ? p : 0;
                 }
                 else if (a == "--out" && i + 1 < args.Length) opts.OutFile = args[++i];
             }

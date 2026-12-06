@@ -548,6 +548,14 @@ test(
       assert.equal(st.installDir, pluginDir);
       assert.equal(st.antigravityExe, mockAgExe);
       assert.equal(st.legacyInstalls.length, 3);
+      assert.equal(st.cdpPort, 1);
+      await runExe(
+        installerExe,
+        ['--status', '--antigravity-exe', mockAgExe, '--cdp-port', '9222abc', '--out', outStatus],
+        15000,
+        { ...testEnv, AG_CDP_PORT: '9444' }
+      );
+      assert.equal(JSON.parse(fs.readFileSync(outStatus, 'utf8')).cdpPort, null);
 
       // 2) Run --silent --desktop-shortcut install (full 3-safeguard flow)
       await runExe(
@@ -694,6 +702,34 @@ test(
       const probe = String.raw`
         $ErrorActionPreference = 'Stop'
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:AGY_TEST_WATCHER))
+        $helper = $assembly.GetType('AgyClaudeStudio.CdpHelper', $true)
+        $portFile = Join-Path $env:APPDATA 'Antigravity\DevToolsActivePort'
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($portFile))
+        [IO.File]::WriteAllText($portFile, '9333')
+        $env:AG_CDP_PORT = '9444'
+        foreach ($port in @(1, 65535, 0, -1, 65536, 70000)) {
+          $valid = $port -eq 1 -or $port -eq 65535
+          $expected = if ($valid) { $port } else { $null }
+          if ($helper::IsValidPort($port) -ne $valid) { throw "IsValidPort: $port" }
+          if ($helper::ReadPort($port) -ne $expected) { throw "ReadPort override: $port" }
+        }
+        foreach ($raw in @('1', '65535', ' 009222 ', '0', '-1', '65536', '70000', '9222abc', '+9222', '９２２２')) {
+          $expected = switch -Exact ($raw) { '1' { 1 } '65535' { 65535 } ' 009222 ' { 9222 } default { $null } }
+          $parsed = 0
+          if ($helper::TryParsePort($raw, [ref]$parsed) -ne ($null -ne $expected)) { throw "TryParsePort: $raw" }
+          if ($null -ne $expected -and $parsed -ne $expected) { throw "parsed value: $raw" }
+          [IO.File]::WriteAllText($portFile, '9333')
+          $env:AG_CDP_PORT = $raw
+          if ($helper::ReadPort($null) -ne $expected) { throw "ReadPort environment: $raw" }
+          $env:AG_CDP_PORT = $null
+          [IO.File]::WriteAllLines($portFile, [string[]]@($raw, '9333'))
+          if ($helper::ReadPort($null) -ne $expected) { throw "ReadPort file: $raw" }
+        }
+        [IO.File]::WriteAllText($portFile, '9333')
+        foreach ($blank in @('', '  ')) {
+          $env:AG_CDP_PORT = $blank
+          if ($helper::ReadPort($null) -ne 9333) { throw 'blank environment did not fall back' }
+        }
         Add-Type -TypeDefinition @'
 using System;
 using System.Reflection;
@@ -726,6 +762,7 @@ public static class RevealProbe {
       const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       await runExe(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(probe, 'utf16le').toString('base64')], 15000, {
         AGY_TEST_WATCHER: watcherExe,
+        APPDATA: path.join(workDir, 'appdata'),
         AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG: path.join(workDir, 'probe-config.json'),
       });
 
