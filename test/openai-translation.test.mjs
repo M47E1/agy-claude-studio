@@ -1,4 +1,5 @@
 import test from 'node:test';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -203,19 +204,31 @@ test('both watcher modes share the strict translation bridge; only a trusted ena
   const replies = [];
   const calls = [];
   t.mock.method(globalThis, 'fetch', capture(calls));
+  let renderUrl = 'file:///app/workbench.html';
   const session = { send: async (method, { expression, uniqueContextId }) => {
     assert.equal(method, 'Runtime.evaluate');
     assert.equal(uniqueContextId, 'synthetic-world-1');
-    replies.push(JSON.parse(expression.match(/\?\.\((.*)\)$/s)[1]));
-    return { result: {} };
+    const value = vm.runInNewContext(expression, {
+      location: { href: renderUrl }, window: { __agClaudeStudio: { onAiTranslateResult(fields) {
+        replies.push(JSON.parse(JSON.stringify(fields)));
+      } } },
+    });
+    return { result: { value } };
   } };
   const msg = { requestId: 'sample', action: 'translateText', text: 'mock source', openaiBaseUrl: 'https://other.invalid/v1', openaiApiKey: 'ignored' };
   const check = async (contextId, strict) => { assert.equal(strict, true); return contextId === 1; };
   let token = 'synthetic-world-1';
   check.contextToken = id => id === 1 ? token : null;
+  const frame = { id: 'main', loaderId: 'document-1', url: 'file:///app/workbench.html' };
+  check.documentFor = async (id, strict) => await check(id, strict) ? frame : null;
   await handleThoughtTranslateBinding(session, msg, check, 2, host);
   assert.equal(replies.length, 0);
   assert.equal(calls.length, 0);
+  renderUrl += '#settings';
+  await handleThoughtTranslateBinding(session, msg, check, 1, host);
+  assert.equal(replies.length, 0);
+  assert.equal(calls.length, 0, 'no provider call without a current-route acknowledgement');
+  renderUrl = frame.url;
   enabled = false;
   await handleThoughtTranslateBinding(session, msg, check, 1, host);
   assert.equal(replies.pop().error, 'thought_translate_disabled');

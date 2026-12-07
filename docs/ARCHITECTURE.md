@@ -35,13 +35,13 @@ flowchart TD
 
     subgraph RuntimeAssets["渲染层源码"]
         Cores["src/*-core.js (纯逻辑模块)"]
-        RT["src/runtime/*.js (16 个功能域) + src/ui-runtime.js"]
-        CSS["src/style.css + src/styles/*.css (13 个样式域)"]
+        RT["src/runtime/*.js (17 个功能域) + src/ui-runtime.js"]
+        CSS["src/style.css + src/styles/*.css (14 个样式域)"]
     end
 
     subgraph Studio["Studio Sidecar 控制室 (sidecars/studio/)"]
         Main["main.mjs (入口与路由)"]
-        Server["server/*.mjs (11 个后端模块)"]
+        Server["server/*.mjs (12 个后端模块)"]
         Bundle["server/html-bundle.mjs (单响应 HTML 拼装)"]
         UI["ui/index.template.html + styles/*.css (9) + scripts/*.js (13)"]
         Fallback["index.html (旧进程重启过渡静态页)"]
@@ -101,6 +101,7 @@ flowchart TD
 |---|---|---|---|---|
 | 主题配色 / 毛玻璃 / 主框架与首页波纹 | `runtime/theme.js`, `runtime/host-and-home.js`, `ripple-core.js` | `style.css`, `styles/shell-and-home.css`, `styles/glass.css`, `styles/settings.css` | `studio-status.mjs`, `cdp-bridge.mjs` | `ui/styles/theme.css`, `ui/scripts/theme.js` |
 | 三栏常驻 Dock 与侧栏协作 | `runtime/dock.js`, `sidecar-core.js` | `styles/dock.css` | `cdp-bridge.mjs` | `ui/styles/navigation.css`, `ui/scripts/tabs.js` |
+| 左侧项目与扩展区 | `runtime/left-sidebar.js`, `runtime/dock.js` | `styles/left-sidebar.css` | — | — |
 | 输入框布局 / 用量 HUD / 上下文检查 | `runtime/composer-layout.js`, `runtime/composer-hud.js`, `runtime/context-inspector.js`, `usage-core.js` | `styles/composer.css`, `styles/token-hud.css` | `workspace-inspector.mjs`, `workspace-git.mjs` | `ui/styles/inspector.css`, `ui/scripts/inspector.js` |
 | 思考强度滑块 / 打字光标 / 底栏 | `runtime/effort.js`, `runtime/caret-and-footer.js`, `effort-core.js` | `styles/effort-and-caret.css` | — | — |
 | 元素周期表模型选择器 | `runtime/periodic-selector.js`, `periodic-core.js`, `periodic-sync.js` | `styles/periodic-selector.css` | `sync-apis.mjs` | `ui/scripts/settings-options.js` |
@@ -108,7 +109,7 @@ flowchart TD
 | 5 语种全局汉化 / 翻译保护 | `runtime/page-translation.js`, `i18n-core.js`, `i18n-locales.js`, `i18n-sync.js` | — | `sync-apis.mjs` | `ui/scripts/localization.js` |
 | 思考链 AI 翻译 | `runtime/thought-translation.js`, `ai-translate-core.js` | `styles/thought-translation.css` | `integrations.mjs` | `ui/styles/translation.css`, `ui/scripts/translation.js` |
 | 额度感知与自动重试 / 流式步骤 / 对话分叉 | `runtime/quota-retry.js`, `quota-retry-core.js`, `runtime/stream-steps.js`, `stream-steps-core.js`, `fork-core.js` | `styles/quota.css`, `styles/stream-steps-and-fork.css` | `live-tasks.mjs` | `ui/styles/activity.css`, `ui/scripts/live-tasks.js` |
-| 文件链接右键菜单 / 本地脚本输出 / 手机推送 | `runtime/chat-actions.js`, `runtime/script-output.js`, `scripts-core.js`, `notify-core.js` | `styles/chat-tools.css` | `integrations.mjs`, `cdp-bridge.mjs` | `ui/styles/tasks-and-scripts.css`, `ui/scripts/scripts.js`, `ui/scripts/notifications.js` |
+| 文件、图片、插件及文件树右键菜单 / 本地脚本输出 / 手机推送 | `runtime/chat-actions.js`, `runtime/script-output.js`, `scripts-core.js`, `notify-core.js` | `styles/chat-tools.css` | `file-menu.mjs`, `integrations.mjs`, `cdp-bridge.mjs` | `ui/styles/tasks-and-scripts.css`, `ui/scripts/scripts.js`, `ui/scripts/notifications.js` |
 | Studio 设置表单 / 在线自更新 / 宿主重拉 | `cdp.js`, `watcher-core.js`, `lifecycle.js` | — | `updater.mjs`, `host-services.mjs`, `html-bundle.mjs`, `shared.mjs` | `ui/styles/settings-controls.css`, `ui/styles/settings-layout.css`, `ui/styles/responsive.css`, `ui/scripts/settings-state.js`, `ui/scripts/settings-form.js`, `ui/scripts/actions.js`, `ui/scripts/update-and-chrome.js` |
 
 ---
@@ -156,7 +157,8 @@ flowchart TD
 - `src/runtime/effort.js` — 思考强度滑块与宿主原生选项同步。
 - `src/runtime/periodic-selector.js` — 元素周期表模型选择器弹窗与快捷键交互。
 - `src/runtime/caret-and-footer.js` — 丝滑打字光标、输入框底部信息栏与快捷预设。
-- `src/runtime/dock.js` — 独立三栏常驻 Claude Studio 侧栏与防遮挡布局。
+- `src/runtime/dock.js` — 独立三栏常驻 Claude Studio 侧栏与防遮挡布局；向左侧扩展区提供已发现的面板入口与仅打开式后备。
+- `src/runtime/left-sidebar.js` — 独立项目导引线、空占位折叠和拥有节点的扩展区；仅对识别的原生结构写入私有标记，启动动作优先使用可验证的宿主路由。
 - `src/runtime/composer-layout.js` — 输入框布局、主卡片/会话的小螃蟹同步、悬浮胶囊与窄宽适配。原生环读数只写属性；仅对归属明确的手动面板挂载 /compact。程序刷新短暂隐藏自己打开的面板，释放后恢复宿主控制。
 - `src/runtime/page-translation.js` — DOM 增量全局汉化与第三方区域保护跳过。
 - `src/runtime/thought-translation.js` — 通过 `runtime/stream-steps.js` 的共用面板识别定位思考正文；翻译框与原文节点配对，宿主复用节点时恢复原文。
@@ -164,7 +166,7 @@ flowchart TD
 - `src/runtime/stream-steps.js` — 流式步骤折叠条与汇总；只读 Fiber 获取工具分组计数，以 CSS 伪元素展示。时间线启用时可暂时禁用相邻且等效的匿名会话样式表，不移动宿主节点，停用时恢复。
 - `src/runtime/chat-actions.js` — 对话本地文件链接右键菜单、灯箱交互与 `FILE_MENU_CLS` 边界。
 - `src/runtime/script-output.js` — 本地脚本执行结果在对话区的浮层/卡片展示。
-- `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 16 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
+- `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 17 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
 
 ### 3.4 渲染层样式表 (`src/style.css` + `src/styles/*.css`)
 
@@ -181,6 +183,7 @@ flowchart TD
 - `src/styles/glass.css` — 侧栏与浮层毛玻璃视觉样式。
 - `src/styles/chat-tools.css` — 本地文件右键菜单、媒体灯箱与工具浮层样式。
 - `src/styles/dock.css` — 独立三栏常驻 Dock 与分屏避让样式。
+- `src/styles/left-sidebar.css` — 按作用域和私有标记绘制左侧项目树和扩展区，关闭后恢复原生布局。
 - `src/styles/thought-translation.css` — 思考链翻译控件与译文区块样式。
 - `src/styles/quota.css` — 额度卡片与重试提示样式。
 - `src/styles/stream-steps-and-fork.css` — 流式步骤折叠与对话分叉控件样式。
@@ -199,6 +202,7 @@ flowchart TD
 - `sidecars/studio/server/integrations.mjs` — 脚本工具箱 CRUD/执行、手机推送与思考链 AI 翻译配置及测试 API。
 - `sidecars/studio/server/live-tasks.mjs` — 当前会话与后台活跃任务聚合 API。
 - `sidecars/studio/server/workspace-git.mjs` — 工作区 Git 分支、状态与变更读取。
+- `sidecars/studio/server/file-menu.mjs` — Node 守护与 Sidecar POST 共用的文件菜单服务：按宿主工作区或已安装插件目录授权；固定工具发现与原生打开 / 复制。
 - `sidecars/studio/server/workspace-inspector.mjs` — 对话工作区检查器、文件打开与环境操作 API。
 
 ### 3.6 Sidecar 控制室前端 (`sidecars/studio/ui/` + `sidecars/studio/index.html`)

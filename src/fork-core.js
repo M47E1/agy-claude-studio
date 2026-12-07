@@ -279,6 +279,68 @@
     return false;
   }
 
+  // The DOM's __reactFiber$ pointer may be an alternate from a previous render.
+  // Read props only below this row's actual view; walk further only to identify
+  // the committed root. Never try siblings, child trees, context services or RPC.
+  function inspectBranchEditTarget(row, view, cascadeId) {
+    try {
+      const key = Object.keys(row).find(k => k.startsWith('__reactFiber$'));
+      const first = key && row[key];
+      if (!first || !cascadeId) return null;
+      let path = null;
+      for (const start of [first, first.alternate]) {
+        if (!start || start.stateNode !== row) continue;
+        let inside = true;
+        const candidates = [];
+        for (let f = start, d = 0; f && d < 128; f = f.return, d++) {
+          if (f.tag === 3) {
+            if (!inside && f.stateNode?.current === f) {
+              if (path) return null; // Ambiguous branch.
+              path = candidates;
+            }
+            break;
+          }
+          if (f.stateNode === view) inside = false;
+          if (inside && f.memoizedProps) candidates.push(f.memoizedProps);
+        }
+      }
+      if (!path) return null;
+      let step = null, stepIndex = -1, handler = null, identified = false;
+      for (const p of path) {
+        if (p.cascadeId === cascadeId || p.conversationId === cascadeId) identified = true;
+        if ((p.cascadeId && p.cascadeId !== cascadeId) ||
+            (p.conversationId && p.conversationId !== cascadeId) ||
+            p.isRunning === true || p.isBattleConversation === true) return null;
+        if (p.step) {
+          if (p.step.step?.case !== 'userInput' || (step && step !== p.step)) return null;
+          step = p.step;
+          const indices = [step.metadata?.sourceTrajectoryStepInfo?.stepIndex, step.stepIndex, p.stepIndex]
+            .filter(i => i !== undefined);
+          if (indices.some(i => !Number.isSafeInteger(i) || i < 0 ||
+              (stepIndex >= 0 && i !== stepIndex) || i !== indices[0])) return null;
+          if (indices.length) stepIndex = indices[0];
+        }
+        if (Object.hasOwn(p, 'revertToIndex')) {
+          const fn = p.revertToIndex;
+          if (typeof fn !== 'function' || fn.length !== 1 || (handler && handler !== fn)) return null;
+          handler = fn;
+        }
+      }
+      if (!identified || !handler || stepIndex < 0 || !step) return null;
+      const domIndex = row.closest('[data-step-index]')?.getAttribute('data-step-index');
+      if (domIndex != null && domIndex !== String(stepIndex)) return null;
+      const content = row.querySelector('[data-testid="user-message-content"]');
+      if (!content || content.closest('[data-testid="user-input-step"]') !== row) return null;
+      const v = step.step.value;
+      // Do not rebuild attachments or leak an augmented system prompt. Only a
+      // host plain-text value matching this exact rendered message is editable.
+      if (!v || [v.items, v.attachments, v.images, v.media].some(a => a?.length)) return null;
+      const text = [v.userResponse, v.query, v.text].find(t => typeof t === 'string' &&
+        t.trim() && (t === content.textContent || t === content.innerText));
+      return text ? { stepIndex, text, handler } : null;
+    } catch { return null; }
+  }
+
   function readCascadeIdFromObject(obj) {
     if (!obj || typeof obj !== 'object') return '';
     const candidates = [
@@ -869,6 +931,7 @@
     extractStepIndexFromTrajectory,
     isTurnRunningFromFiber,
     inspectHostForkContext,
+    inspectBranchEditTarget,
     buildForkPayload,
     extractNewCascadeId,
     classifyForkError,

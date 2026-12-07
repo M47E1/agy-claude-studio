@@ -42,6 +42,9 @@ const ALL_OFF_CONFIG = {
   effortAccent: false,
   smoothCaret: false,
   sidebarRestyle: false,
+  sidebarPolish: false,
+  sidebarEmptyCollapse: false,
+  sidebarExtensionsSection: false,
   sidebarCompact: false,
   placeholderStyle: 'host',
   compactEnhance: false,
@@ -50,6 +53,12 @@ const ALL_OFF_CONFIG = {
   orchestratorSwitch: false,
   pluginPageTranslate: false,
   fileLinkContextMenu: false,
+  imageContextMenu: false,
+  pluginCardContextMenu: false,
+  fileTreeContextMenu: false,
+  compactChatLayout: false,
+  branchEditResend: false,
+  windowUnreadBadge: false,
   conversationFork: false,
   thoughtTranslate: false,
   thoughtAutoTranslate: false,
@@ -533,17 +542,26 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'composerRestyle',
     'placeholderStyle',
     'sidebarRestyle',
+    'sidebarPolish',
+    'sidebarEmptyCollapse',
+    'sidebarExtensionsSection',
     'logoInk',
     'periodicSelector',
     'effortSliderStyle',
     'effortAccent',
   ]);
   assert.deepEqual(byId.efficiency, [
+    'compactChatLayout',
     'stepTimelineStyle',
     'workedForSummary',
     'orchestratorSwitch',
     'toolbarPluginPin',
     'fileLinkContextMenu',
+    'imageContextMenu',
+    'pluginCardContextMenu',
+    'fileTreeContextMenu',
+    'branchEditResend',
+    'windowUnreadBadge',
     'conversationFork',
     'quotaAutoRetry',
     'compactEnhance',
@@ -596,15 +614,15 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
   const thoughtCfg = { thoughtTranslate: true, thoughtAutoTranslate: true, thoughtAutoExpand: true };
   assert.equal(api.getGroupBadgeInfo('thought', thoughtCfg, t, false).text, '2/2 on');
   assert.equal(api.getGroupBadgeInfo('thought', { ...thoughtCfg, receivePrerelease: false }, t, false).text, '2/2 on');
-  assert.equal(api.getGroupBadgeInfo('appearance', ALL_OFF_CONFIG, t, false).text, '0/7 on');
+  assert.equal(api.getGroupBadgeInfo('appearance', ALL_OFF_CONFIG, t, false).text, '0/10 on');
   assert.equal(
     api.getGroupBadgeInfo('appearance', { ...ALL_OFF_CONFIG, composerRestyle: false, placeholderStyle: 'studio' }, t, false).text,
-    '0/7 on',
+    '0/10 on',
     'hidden placeholderStyle must not count when composerRestyle is off',
   );
   assert.equal(
     api.getGroupBadgeInfo('appearance', { ...ALL_OFF_CONFIG, effortSliderStyle: 'claude', effortAccent: false }, t, false).text,
-    '1/7 on',
+    '1/10 on',
     'Claude effort slider counts as active even when effortAccent is off',
   );
   assert.equal(api.getGroupBadgeInfo('motion', ALL_OFF_CONFIG, t, false).text, '0/4 on');
@@ -613,7 +631,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/8 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/14 on');
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
   assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
@@ -724,6 +742,17 @@ test('all-switches-off runtime leaves zero quota retry widget, zero compact hint
   }
 });
 
+test('compact chat styles affect scoped spacing without overriding list or code flow', () => {
+  const rules = [...STYLE_CSS.matchAll(/(html\[data-ag-cs-style\]\[data-ag-cs-compact-chat="1"\][^{]+)\{([^}]+)\}/g)];
+  assert.ok(rules.length >= 4);
+  for (const [, selector, body] of rules) {
+    assert.match(selector, /\[data-testid="conversation-view"\]/);
+    assert.doesNotMatch(selector, /(?:>|\s)(?:li|ol|ul|pre|code)(?:[\s:>,]|$)/);
+    assert.doesNotMatch(body, /position:|transform:|display:|list-style:|overflow:/);
+  }
+  assert.ok(rules.some(([, selector, body]) => selector.includes('user-input-step') && /padding-block: 0\.15rem/.test(body)));
+});
+
 test('style.css has zero unguarded host visual rules active when all switches are OFF', () => {
   const noComments = STYLE_CSS.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
   const lines = noComments.split('\n');
@@ -735,6 +764,7 @@ test('style.css has zero unguarded host visual rules active when all switches ar
     if (/:not\(\[data-ag-cs-palette=["']?host["']?\]\)/.test(sel)) return true;
     // Active only when a specific feature switch is ON
     if (/data-ag-cs-(glass|composer|sidebar|sidebar-compact|effort-accent|smooth-caret|periodic|gemini-loader|home-ripple|rim|wf-summary|fork|fx-glass|fx-glow|fx-media|fx-scrollbar|fx-terminal|fx-voice)=["']?on/.test(sel)) return true;
+    if (/data-ag-cs-compact-chat=["']?1/.test(sel)) return true;
     if (/data-ag-cs-step-timeline=["']?(guide|card)/.test(sel)) return true;
     if (/data-ag-cs-native-ctx-ring=["']?hide/.test(sel)) return true;
     if (/data-ag-cs-home=["']?(studio|classic)/.test(sel)) return true;
@@ -747,6 +777,8 @@ test('style.css has zero unguarded host visual rules active when all switches ar
     // A native panel can be quiet only while a Studio-owned refresh is active.
     if (/\[data-testid="context-usage-panel"\]\[data-ag-cs-native-quiet="1"\]/.test(sel)) return true;
     if (/\[data-testid="context-usage-indicator"\]\[data-ag-cs-native-ctx-(?:pct\]|level="(?:warn|danger)"\])/.test(sel)) return true;
+    // Exact P13 runtime-owned host markers, stripped on feature disable or uninstall.
+    if (/\[data-ag-cs-(?:tree-row="1"|project-active="1"|empty-placeholder="hidden")\]/.test(sel)) return true;
     if (/data-ag-cs-(dock-open|dock-solo|dock-inset|dock-dragging|dock-hidden|docked-slot|dock-aux-max|periodic-open|glass-search|caret-host|caret-typing|caret-visible|convo-crab|crab-anchor|crab-tucked|crab-lifted|home-crab-tips|home-sheet|in-home|inline-model-wrap|has-effort|has-hud-widgets|has-periodic|has-pin|has-glyph|takeover|thought-scroll|queued|quota-retry|quota-banner|quota-slot|quota-slim-active|quota-head|quota-head-has-close|quota-unwrap|quota-title|quota-no-icon|quota-body|quota-summary|quota-actions|quota-plans-hidden|quota-close|quota-trim-turn|quota-typea-hidden|gemini-loader-host|hud-compact|cjk|placeholder|rim|smooth-caret)/.test(sel)) return true;
     if (/\.ag-cs-|#ag-cs-/.test(sel)) return true;
     // Pure variable definitions on html[data-ag-cs-style] / palette="host" (no visual property mutations on host elements)
@@ -843,13 +875,15 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    for (const singleSwitch of [{ fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true }]) {
+    for (const singleSwitch of [{ compactChatLayout: true }, { branchEditResend: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
+      { sidebarPolish: true }, { sidebarEmptyCollapse: true }, { sidebarExtensionsSection: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();
       assert.ok(active.observers > 0 && active.timers > 0 && active.document >= 17 && active.window >= 3);
       assert.equal(storeSubs.size, 1);
       assert.notEqual(proto.measureText, native);
       assert.equal(dom.docEl.getAttribute('data-ag-cs-style'), '1');
+      assert.equal(dom.docEl.getAttribute('data-ag-cs-compact-chat'), singleSwitch.compactChatLayout ? '1' : null);
       ctl.refreshConfig(singleSwitch);
       assert.equal(dom.resources().document, active.document);
       for (const fn of storeSubs) fn(); // queues a debounce that must not survive detach
@@ -879,6 +913,8 @@ test('dormancy classification accounts for every default and config validator', 
     assert.equal(disabled({ ...ALL_OFF_CONFIG, [key]: val }), passive.includes(key), key);
   }
   assert.equal(disabled({ ...ALL_OFF_CONFIG, translationDepth: 'keep-terms' }), true, 'term overlay has no independent lifecycle');
+  const { sidebarPolish, sidebarEmptyCollapse, sidebarExtensionsSection, ...previousConfig } = ALL_OFF_CONFIG;
+  assert.equal(disabled(previousConfig), true, 'previous configs lacking the opt-in sidebar keys stay dormant');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, receivePrerelease: false, thoughtTranslate: true }), false, 'thoughtTranslate wakes runtime without receivePrerelease');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, conversationFork: false, glassEffect: false, sidebarGlassOpacity: 40 }), true, 'non-default sidebarGlassOpacity stays dormant when glassEffect is off');
   assert.equal(
@@ -933,7 +969,7 @@ test('standalone CDP removal restores host DOM and PDF guard without relying on 
     if (failure !== 'throws') delete dom.sandbox.__agCsCleanups;
     dom.window.__agClaudeStudio = failure === 'absent' ? undefined : { destroy() { throw Error('stale controller'); } };
     const rootAttrs = 'style palette home composer sidebar sidebar-compact logo-ink pin-sidecar smooth-caret gemini-loader native-ctx-ring';
-    const hostAttrs = 'placeholder queued takeover rim crab-anchor caret-host caret-typing caret-visible crab-lifted has-effort';
+    const hostAttrs = 'placeholder queued takeover rim crab-anchor caret-host caret-typing caret-visible crab-lifted has-effort tree-row project-active empty-project empty-placeholder';
     const host = dom.makeEl('div', { className: 'native ag-cs-effort-badge ag-cs-thought-orig-hidden', attrs: { 'data-testid': 'native' } });
     dom.body.appendChild(host);
     for (const [el, attrs] of [[dom.docEl, rootAttrs], [host, hostAttrs]]) {
@@ -942,7 +978,7 @@ test('standalone CDP removal restores host DOM and PDF guard without relying on 
     const vars = ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut'];
     for (const prop of vars) host.style.setProperty(prop, 'test');
     host.style.setProperty('margin-bottom', '14px');
-    for (const cls of ['ag-cs-page-translate-btn', 'ag-cs-file-menu', 'ag-cs-file-toast', 'ag-cs-script-chat-card']) {
+    for (const cls of ['ag-cs-page-translate-btn', 'ag-cs-file-menu', 'ag-cs-file-toast', 'ag-cs-script-chat-card', 'ag-cs-sidebar-extensions']) {
       host.appendChild(dom.makeEl('div', { className: cls }));
     }
     host.appendChild(dom.makeEl('style', { id: 'ag-cs-periodic-dynamic' }));

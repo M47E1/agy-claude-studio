@@ -686,7 +686,7 @@ function spawnDetachedSafe(cmd, args, options, spawnFn = spawn) {
   });
 }
 
-async function collectKnownWorkspaceAllowlist({ env = process.env, fetchFn = typeof fetch === 'function' ? fetch : null } = {}) {
+async function collectKnownWorkspaceAllowlist({ env = process.env, fetchFn = globalThis.fetch, rootsOnly = false, conversationId = '' } = {}) {
   const dirs = new Set();
   const urls = new Set();
   const scannedRoots = new Set();
@@ -696,13 +696,15 @@ async function collectKnownWorkspaceAllowlist({ env = process.env, fetchFn = typ
       if (norm.url) urls.add(norm.url.toLowerCase());
     }
     const clean = decodeFileUriToPath(p);
-    if (!clean) return;
+    if (!clean || !isAbsolute(clean) || (/^file:/i.test(p) && !cdp.resolveLocalFileUri(p))) return;
     try {
       const real = realpathSync.native(clean);
       const key = process.platform === 'win32' ? real.toLowerCase() : real;
       if (scannedRoots.has(key)) return;
       scannedRoots.add(key);
       dirs.add(key);
+      // Menu file operations authorize only the host's workspace roots, not paths discovered in repository files.
+      if (rootsOnly) return;
       const gitMeta = inspectWorkspaceGitMeta(real, wsMeta);
       if (Array.isArray(gitMeta.worktrees)) {
         for (const wt of gitMeta.worktrees) {
@@ -726,7 +728,7 @@ async function collectKnownWorkspaceAllowlist({ env = process.env, fetchFn = typ
         ? sumRes.data.trajectorySummaries
         : null;
     if (summaries) {
-      for (const s of Object.values(summaries)) {
+      for (const s of conversationId ? [summaries[conversationId]] : Object.values(summaries)) {
         const wsList = [
           ...(Array.isArray(s?.workspaces) ? s.workspaces : []),
           ...(Array.isArray(s?.trajectoryMetadata?.workspaces) ? s.trajectoryMetadata.workspaces : []),
@@ -860,6 +862,7 @@ async function performEnvironmentActionApi(
 }
 
 export {
+  collectKnownWorkspaceAllowlist,
   extractContextBreakdownFromGm,
   getConversationInspectorApi,
   openInspectorFileApi,

@@ -745,6 +745,8 @@
       'data-ag-cs-step-timeline',
       runtime.cfg.stepTimelineStyle === 'guide' ? 'guide' : runtime.cfg.stepTimelineStyle === 'off' ? 'off' : 'card'
     );
+    if (runtime.cfg.compactChatLayout === true) setHtmlAttr('data-ag-cs-compact-chat', '1');
+    else removeHtmlAttr('data-ag-cs-compact-chat');
     setHtmlAttr('data-ag-cs-wf-summary', runtime.cfg.workedForSummary === false ? 'off' : 'on');
     setHtmlAttr('data-ag-cs-fork', runtime.cfg.conversationFork === false ? 'off' : 'on');
     const effRingMode = runtime.resolveEffectiveRingMode(runtime.cfg.ringMode);

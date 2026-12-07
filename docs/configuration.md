@@ -45,6 +45,9 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `homeLayout` | `'studio'` \| `'classic'` \| `'off'` | `'studio'` | 新会话首页布局 / New conversation home layout |
 | `homeRipple` | `boolean` | `true` | 首页字符矩阵交互水波纹 / Interactive ASCII wave ripple on home screen |
 | `sidebarRestyle` | `boolean` | `true` | 侧边栏重塑与视觉统一 / Claude-style sidebar restyling |
+| `sidebarPolish` | `boolean` | `false` | 项目树导引线、高亮当前对话所属项目 / Project guides and active project highlight |
+| `sidebarEmptyCollapse` | `boolean` | `false` | 启用后空项目占位行默认折叠，点击标题展开 / Hide empty project placeholders until the heading is clicked |
+| `sidebarExtensionsSection` | `boolean` | `false` | 扩展区优先在已验证的宿主画布打开 / Show host-supported extensions, preferring a verified native canvas |
 | `sidebarCompact` | `boolean` | `true` | 侧边栏紧凑行距 / Compact sidebar spacing |
 | `composerRestyle` | `boolean` | `true` | 极简输入框重塑（关闭时完全隔离原生布局） / Minimalist composer (`false` isolates stock layout) |
 | `placeholderStyle` | `'studio'` \| `'host'` | `'studio'` | 输入框占位引导文案风格 / Composer placeholder style |
@@ -66,6 +69,12 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `compactPreset` | `'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'custom'` | `'clean'` | `/compact` 默认预设指令（仅填入输入框，不自动发送） / Default `/compact` preset |
 | `compactCustomText` | `string` | `''` | `compactPreset` 为 `'custom'` 时填入的自定义指令文本 / Custom `/compact` prompt text |
 | `fileLinkContextMenu` | `boolean` | `true` | 对话本地文件链接右键菜单（打开 / 资源管理器定位 / 复制路径） / Chat file-link right-click menu |
+| `imageContextMenu` | `boolean` | `false` | 对话图片右键菜单 / Chat image context menu |
+| `pluginCardContextMenu` | `boolean` | `false` | 已识别的已安装插件卡片右键菜单 / Recognized installed plugin card menu |
+| `fileTreeContextMenu` | `boolean` | `false` | 已识别的右侧文件树右键菜单 / Recognized right-side file tree menu |
+| `compactChatLayout` | `boolean` | `false` | 缩短对话消息间距，保留列表和代码排版 / Reduce chat spacing without changing lists or code |
+| `branchEditResend` | `boolean` | `false` | 撤回前确认，不自动重发。草稿恢复失败时，可在原对话保存原文；关闭功能或重载会清除临时备份 / Confirms before reverting; never auto-sends. If draft restoration fails, save the original text in that conversation before disabling the feature or reloading. |
+| `windowUnreadBadge` | `boolean` | `false` | 标题栏显示后台完成数，聚焦即清除 / Title count for chats completed in the background |
 | `quotaAutoRetry` | `boolean` | `true` | 配额耗尽自动重试（支持退避重试与 Claude 风格限额卡片） / Quota exhaustion auto-retry & unified card |
 | `smoothCaret` | `boolean` | `true` | 中文输入法友好的丝滑打字光标 / CJK-friendly smooth typing caret |
 | `mascot` | `'crab'` \| `'off'` | `'crab'` | 像素小螃蟹 Clawd 桌面挂件 / Pixel Clawd mascot |

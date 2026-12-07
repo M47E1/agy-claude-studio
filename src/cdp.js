@@ -168,6 +168,9 @@ const DEFAULT_CONFIG = {
   smoothCaret: true,
   sidebarRestyle: true,
   sidebarCompact: true,
+  sidebarPolish: false,
+  sidebarEmptyCollapse: false,
+  sidebarExtensionsSection: false,
   placeholderStyle: 'studio',
   compactEnhance: true,
   compactPreset: 'clean',
@@ -176,6 +179,12 @@ const DEFAULT_CONFIG = {
   orchestratorSwitch: true,
   pluginPageTranslate: true,
   fileLinkContextMenu: true,
+  imageContextMenu: false,
+  pluginCardContextMenu: false,
+  fileTreeContextMenu: false,
+  compactChatLayout: false,
+  branchEditResend: false,
+  windowUnreadBadge: false,
   conversationFork: true,
   thoughtTranslate: true,
   thoughtAutoTranslate: false,
@@ -221,6 +230,9 @@ const CONFIG_VALIDATORS = {
   smoothCaret: 'boolean',
   sidebarRestyle: 'boolean',
   sidebarCompact: 'boolean',
+  sidebarPolish: 'boolean',
+  sidebarEmptyCollapse: 'boolean',
+  sidebarExtensionsSection: 'boolean',
   placeholderStyle: ['studio', 'host'],
   compactEnhance: 'boolean',
   compactPreset: ['empty', 'clean', 'dev', 'continue', 'custom'],
@@ -228,6 +240,12 @@ const CONFIG_VALIDATORS = {
   orchestratorSwitch: 'boolean',
   pluginPageTranslate: 'boolean',
   fileLinkContextMenu: 'boolean',
+  imageContextMenu: 'boolean',
+  pluginCardContextMenu: 'boolean',
+  fileTreeContextMenu: 'boolean',
+  compactChatLayout: 'boolean',
+  branchEditResend: 'boolean',
+  windowUnreadBadge: 'boolean',
   conversationFork: 'boolean',
   thoughtTranslate: 'boolean',
   thoughtAutoTranslate: 'boolean',
@@ -823,10 +841,12 @@ async function listPages(port, { redirect = 'follow' } = {}) {
 }
 
 // Limit the OS bridge to a conversation or IDE workbench, not every local preview.
-function isFileActionDocument(page, url) {
+function isBindingDocument(page, url, fileAction) {
   if (!isAntigravityPageTarget({ ...page, url })) return false;
-  const initial = new URL(page.url), live = new URL(url);
+  let initial, live;
+  try { initial = new URL(page.url); live = new URL(url); } catch { return false; }
   if (initial.protocol !== live.protocol || initial.host !== live.host) return false;
+  if (!fileAction) return true;
   return isLoopbackHttpUrl(url) ? /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(live.pathname)
     : /\/workbench(?:\.desktop)?(?:\.main)?\.html$/i.test(live.pathname);
 }
@@ -834,27 +854,92 @@ function isFileActionDocument(page, url) {
 // Runtime supplies the world/frame mapping; never take either ID from the binding payload.
 function trackBindingSource(session, page) {
   const worlds = new Map();
+  const revisions = new WeakMap();
+  const invalidate = frameId => {
+    for (const world of worlds.values()) if (world.auxData.frameId === frameId) {
+      revisions.set(world, (revisions.get(world) || 0) + 1);
+    }
+  };
+  session.on('Page.frameNavigated', ({ frame }) => invalidate(frame.id));
+  session.on('Page.navigatedWithinDocument', ({ frameId }) => invalidate(frameId));
+  session.on('Page.frameDetached', ({ frameId }) => invalidate(frameId));
   session.on('Runtime.executionContextCreated', ({ context }) => {
     worlds.delete(context.id);
     if (context.auxData?.isDefault === true && context.auxData.frameId) worlds.set(context.id, context);
   });
   session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => worlds.delete(executionContextId));
   session.on('Runtime.executionContextsCleared', () => worlds.clear());
-  const verify = async (id, fileAction = true) => {
+  const documentFor = async (id, fileAction = true) => {
     const world = worlds.get(id);
-    if (!world || page.type !== 'page' || !isAntigravityPageTarget(page)) return false;
+    if (!world || page.type !== 'page' || !isAntigravityPageTarget(page)) return null;
     const tree = await session.send('Page.getFrameTree').catch(() => null);
     const frame = tree?.frameTree?.frame;
     return !session.closed && worlds.get(id) === world && frame?.id === world.auxData.frameId &&
-      !frame.parentId && (fileAction ? isFileActionDocument(page, frame.url) : isAntigravityPageTarget({ ...page, url: frame.url }));
+      !frame.parentId && isBindingDocument(page, frame.url, fileAction)
+      ? frame : null;
   };
+  const allowed = async (id, fileAction = true) => Boolean(await documentFor(id, fileAction));
+  allowed.documentFor = documentFor;
+  allowed.revision = id => revisions.get(worlds.get(id)) || 0;
   // CDP's numeric IDs can be reused after navigation. Keep outbound replies
   // pinned to the original globally unique context, or do not deliver them.
-  verify.contextToken = id => {
+  allowed.contextToken = id => {
     const token = worlds.get(id)?.uniqueId;
     return typeof token === 'string' && token ? token : null;
   };
-  return verify;
+  return allowed;
+}
+
+// Capture identity before yielding; CDP can reuse numeric IDs and SPA routes can
+// change within one world. Missing identity is not sufficient authorization.
+async function captureBindingDocument(session, trustedSource, id, strict = true) {
+  const token = trustedSource.contextToken?.(id);
+  const revision = trustedSource.revision?.(id);
+  const sameWorld = () => !session.closed && trustedSource.contextToken?.(id) === token &&
+    trustedSource.revision?.(id) === revision;
+  if (!token || !sameWorld()) return null;
+  const frame = await trustedSource.documentFor(id, strict);
+  if (!frame?.id || !frame.loaderId || !sameWorld()) return null;
+  const { id: frameId, loaderId } = frame;
+  const href = f => f.url + (f.urlFragment || '');
+  const url = href(frame);
+  const current = async () => {
+    if (!sameWorld()) return false;
+    const live = await trustedSource.documentFor(id, strict);
+    return sameWorld() && live?.id === frameId && live.loaderId === loaderId && href(live) === url;
+  };
+  // A same-document route may change while the CDP command is in transit.
+  const onRoute = expr => 'location.href === ' + JSON.stringify(url) + ' && ' + expr;
+  const evaluate = async expr => {
+    if (!await current()) return null;
+    return session.send('Runtime.evaluate', {
+      uniqueContextId: token, expression: onRoute(expr), returnByValue: true,
+    }).catch(() => null);
+  };
+  return { url, current, sameWorld, evaluate };
+}
+
+// Both Node watchers use one gate. Recheck the exact initiating document after async
+// workspace lookup, and return the response ONLY to its original execution context.
+async function handleFileMenuBinding({ msg, session, executionContextId, trustedSource, enabled, action }) {
+  const { requestId, mode } = msg || {};
+  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) ||
+      typeof mode !== 'string' || mode.length > 20 || !enabled()) return;
+  const origin = await captureBindingDocument(session, trustedSource, executionContextId);
+  if (!origin || !origin.sameWorld() || !enabled()) return;
+  const stillCurrent = async () => enabled() && await origin.current() && enabled();
+  // A renderer payload cannot authorize an artifact directory by supplying someone else's conversation ID.
+  const conversationId = /^\/c\/([a-f0-9-]{36})\/?$/i.exec(new URL(origin.url).pathname)?.[1] || '';
+  let result;
+  try {
+    const perform = action || (await import('../sidecars/studio/server/file-menu.mjs')).performFileMenuAction;
+    result = await perform(msg, { stillCurrent, conversationId });
+  } catch { result = { ok: false, reason: 'unavailable' }; }
+  if (!await stillCurrent()) return;
+  const reply = { requestId, mode, ok: result.ok === true };
+  if (result.reason) reply.reason = result.reason;
+  if (mode === 'list-tools' && reply.ok) reply.tools = result.tools;
+  await origin.evaluate('window.__agClaudeStudio?.onFileLinkActionResult?.(' + JSON.stringify(reply) + ')');
 }
 
 class CdpSession {
@@ -963,6 +1048,7 @@ const STYLE_PARTS = [
   'styles/shell-and-home.css',
   'styles/composer.css',
   'styles/mascot-and-conversation.css',
+  'styles/left-sidebar.css',
   'styles/settings.css',
   'styles/token-hud.css',
   'styles/effort-and-caret.css',
@@ -1001,6 +1087,7 @@ const RUNTIME_PARTS = [
   'runtime/periodic-selector.js',
   'runtime/caret-and-footer.js',
   'runtime/dock.js',
+  'runtime/left-sidebar.js',
   'runtime/composer-layout.js',
   'runtime/page-translation.js',
   'runtime/thought-translation.js',
@@ -2237,7 +2324,7 @@ function resolveLocalFileUri(rawInput, platform = process.platform) {
   return value.slice(1).replace(/\//g, '\\');
 }
 
-function prepareLocalFileAction({ mode, target, platform = process.platform, fsApi = fs } = {}) {
+function prepareLocalFileAction({ mode, target, platform = process.platform, fsApi = fs, childEnv = process.env } = {}) {
   let resolved = resolveLocalFileUri(target, platform);
   if (!resolved || (mode !== 'open' && mode !== 'reveal')) return { ok: false, reason: 'invalid-path', mode };
   if (platform === 'win32') {
@@ -2245,7 +2332,7 @@ function prepareLocalFileAction({ mode, target, platform = process.platform, fsA
     // helper checks drive type and each component before querying the target.
     const command = 'try { Add-Type -LiteralPath $env:AGY_FILE_HELPER -ErrorAction Stop; if ([AgyClaudeStudio.WindowsFileAction]::Run($env:AGY_FILE_URI,$env:AGY_FILE_MODE)) { exit 0 } } catch {}; exit 1';
     const bin = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    return { ok: true, mode, bin, args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], options: { windowsHide: true, stdio: 'ignore', env: { ...process.env, AGY_FILE_HELPER: path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'), AGY_FILE_URI: target, AGY_FILE_MODE: mode } } };
+    return { ok: true, mode, bin, args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], options: { windowsHide: true, stdio: 'ignore', env: { ...childEnv, AGY_FILE_HELPER: path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'), AGY_FILE_URI: target, AGY_FILE_MODE: mode } } };
   }
   let stat;
   try {
@@ -2260,7 +2347,7 @@ function prepareLocalFileAction({ mode, target, platform = process.platform, fsA
   // Explicit Finder for directories: an unlisted package can never launch itself.
   const args = mac ? (mode === 'reveal' ? ['-R', resolved] : dir ? ['-a', 'Finder', resolved] : [resolved])
     : [mode === 'reveal' ? path.posix.dirname(resolved) : resolved];
-  return { ok: true, mode, bin: mac ? '/usr/bin/open' : 'xdg-open', args, options: { detached: true, stdio: 'ignore' } };
+  return { ok: true, mode, bin: mac ? '/usr/bin/open' : '/usr/bin/xdg-open', args, options: { detached: true, stdio: 'ignore', env: childEnv } };
 }
 
 const WINDOWS_FILE_ACTION_MAIN_CS = [
@@ -2451,7 +2538,7 @@ function openLocalFileActionAsync(options = {}) {
       return new Promise((resolve) => {
         let child;
         try {
-          child = spawnFn(explorerCmd.bin, explorerCmd.args, explorerCmd.options);
+          child = spawnFn(explorerCmd.bin, explorerCmd.args, { ...explorerCmd.options, env: options.childEnv || process.env });
         } catch {
           resolve(null);
           return;
@@ -2545,6 +2632,8 @@ module.exports = {
   SWARM_SIDECAR_URL_PREFIX,
   isAntigravityPageTarget,
   trackBindingSource,
+  captureBindingDocument,
+  handleFileMenuBinding,
   isInjectableTarget,
   listPages,
   detectAntigravityProcess,

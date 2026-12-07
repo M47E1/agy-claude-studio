@@ -64,6 +64,9 @@
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
+      !['imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu'].some(key => cfg[key] === true) &&
+      cfg.compactChatLayout !== true && cfg.branchEditResend !== true && cfg.windowUnreadBadge !== true &&
+      cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true && cfg.sidebarExtensionsSection !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
@@ -72,6 +75,9 @@
 
   // Self-contained: cdp.js embeds this same sweep when no live controller survives.
   function clearRuntimeDom() {
+    try { globalThis[Symbol.for('ag-cs.branch-edit-cleanup')]?.(); } catch {}
+    // The registered cleanup survives a lost controller and removes only the owned title Text.
+    globalThis[Symbol.for('ag-cs.window-unread-cleanup')]?.();
     try { globalThis[Symbol.for('ag-cs.dock-width-cleanup')]?.(); } catch {}
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
@@ -94,8 +100,9 @@
       data-ag-cs-quota-retry-mode data-ag-cs-quota-slim-active data-ag-cs-quota-slot data-ag-cs-quota-summary
       data-ag-cs-quota-title data-ag-cs-quota-trim-turn data-ag-cs-quota-typea-hidden data-ag-cs-quota-unwrap
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
+      data-ag-cs-tree-row data-ag-cs-project-active data-ag-cs-empty-project data-ag-cs-empty-placeholder
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
-      data-ag-cs-step-timeline data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
+      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
@@ -144,7 +151,7 @@
     }
     const nodes = document.querySelectorAll(`
       style#ag-cs-aurora-theme-css, style#ag-token-hud-style, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn,
-      .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
+      .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
       .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar,
@@ -153,7 +160,7 @@
       .ag-cs-quota-chat-card, #ag-cs-settings-sec, #ag-cs-theme-selector, #ag-cs-theme-dropdown,
       .ag-th-top-bar, .ag-th-bottom-bar, .ag-th-rim-progress, .ag-th-footer-chip, .ag-th-popover,
       .ag-th-turn-bar, .ag-th-reopen-pill, .ag-cs-home-panel, .ag-cs-page-translate-btn, .ag-cs-file-menu,
-      .ag-cs-file-toast, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
+      .ag-cs-file-toast, .ag-cs-branch-recovery, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
     `);
     nodes.forEach(el => el.remove());
     const shadow = document.getElementById?.('ag-usage-monitor-capsule')?.shadowRoot;
@@ -324,6 +331,7 @@
     getPinnedToolbarPlugins, hydrateToolbarPluginIcons, togglePinnedSidecarPlugin,
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,
+    syncLeftSidebar, teardownLeftSidebar, onEmptyProjectClick,
     syncPinnedStudioDock, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
     syncPluginDetailTranslateButton, pendingThoughtTranslates, createThoughtCancelledError,
     isThoughtTranslateEnabled, handleThoughtTriggerClick, teardownThoughtAutoExpand,
@@ -332,8 +340,8 @@
     onDocQuotaCompositionStart, onDocQuotaCompositionEnd, isQuotaEntryActive,
     disarmQuotaRetryEntry, checkQuotaRetryConversationSwitches, cancelQuotaRetryForComposer,
     clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
-    syncWorkedForSummaries, syncConversationStyles, noteConversationStyleMutations, syncQuotaAutoRetry, teardownQuotaAutoRetry, pendingFileActions,
-    clearFileLinkToast, showFileLinkToast, closeFileLinkMenu, onDocContextMenu,
+    syncWorkedForSummaries, syncConversationStyles, noteConversationStyleMutations, syncQuotaAutoRetry, teardownQuotaAutoRetry, refreshFileMenus, handleFileMenuResult,
+    clearFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, closeScriptOutputCard, showScriptOutputInChat,
   } = runtime;
@@ -571,8 +579,10 @@
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();
     syncThoughtTranslateButtons();
+    runtime.syncBranchEditButtons();
     syncConversationForkButtons();
     syncForkedSidebarRows();
+    syncLeftSidebar();
     ensureSettingsSection();
   }
 
@@ -778,6 +788,7 @@
   }
 
   function onDocClick(ev) {
+    if (onEmptyProjectClick(ev)) return;
     handleThoughtTriggerClick(ev);
     const effortBadge = findClickedEffortBadge(ev);
     if (effortBadge) {
@@ -1182,7 +1193,11 @@
       if (m.attributeName === 'aria-expanded' && cfg.stepTimelineStyle !== 'off' &&
           targetEl?.getAttribute?.('data-testid') === 'worked-for-collapsible') return false;
       if (isViewVisibilityMutation(m) || isDockStateAttrMutation(m)) return false;
-      if (m.attributeName === 'disabled' && cfg.conversationFork !== false && targetEl?.tagName === 'FIELDSET') {
+      if (cfg.sidebarEmptyCollapse && ['aria-expanded', 'aria-disabled', 'disabled'].includes(m.attributeName) &&
+          targetEl?.matches?.('button[data-testid="project-header"]')) return false;
+      if (cfg.sidebarPolish && ['data-selected', 'aria-current', 'aria-selected'].includes(m.attributeName) &&
+          targetEl?.matches?.('[data-testid="conversation-row-sidebar"]')) return false;
+      if (m.attributeName === 'disabled' && (cfg.conversationFork !== false || cfg.branchEditResend === true) && targetEl?.tagName === 'FIELDSET') {
         return false;
       }
       return !isTrackedHostClassMutation(m, targetEl);
@@ -1229,6 +1244,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       });
     } else {
       dockSyncIsRaf = false;
@@ -1237,6 +1253,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       }, 50);
     }
   }
@@ -1388,6 +1405,7 @@
     coreTornDown = true;
     cancelReady();
     runtime.destroyed = true;
+    runtime.teardownWindowUnreadBadge();
     for (const finish of snapshotWaiters) finish();
     for (const clear of clockCleanups) clear();
     cancelScheduledSync();
@@ -1567,7 +1585,7 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'disabled', 'aria-expanded', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition', 'data-sidecar-id', 'data-sidecar-url', 'src', 'hidden', 'aria-hidden'],
+      attributeFilter: ['class', 'disabled', 'aria-expanded', 'aria-disabled', 'data-selected', 'aria-current', 'aria-selected', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition', 'data-sidecar-id', 'data-sidecar-url', 'src', 'hidden', 'aria-hidden'],
     });
     for (const [evName, handler] of DOC_LISTENERS) {
       document.addEventListener(evName, handler, true);
@@ -1583,7 +1601,9 @@
     }
 
     pollTimer = setInterval(() => {
-      if (runtime.destroyed || document.hidden) return;
+      if (runtime.destroyed) return;
+      runtime.pollUnreadStore();
+      if (document.hidden) return;
       syncConversationStyles(); // Recheck CSSOM-only edits, which do not generate DOM records.
       applyRootAttrs();
       const home = findHomeRoot();
@@ -1592,14 +1612,18 @@
       }
       if (home || document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
         scheduleSync();
-      } else if (
-        (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
-        (getPinnedToolbarPlugins().length > 0 && findActiveTitlebarToolbar())
-      ) {
-        syncToolbarPinnedPlugins();
+      } else {
+        if (cfg.sidebarPolish || cfg.sidebarEmptyCollapse || cfg.sidebarExtensionsSection) syncLeftSidebar();
+        if (
+          (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
+          (getPinnedToolbarPlugins().length > 0 && findActiveTitlebarToolbar())
+        ) {
+          syncToolbarPinnedPlugins();
+        }
       }
     }, Math.max(1000, Number(cfg.pollIntervalMs) || 2500));
 
+    runtime.syncWindowUnreadConfig?.();
     ensureHooks(true);
     syncConversationStyles();
     applyRootAttrs();
@@ -1611,16 +1635,7 @@
 
   const api = {
     onFileLinkActionResult(result) {
-      if (runtime.destroyed || cfg.fileLinkContextMenu === false) return;
-      const requestId = String(result?.requestId || '');
-      const pending = pendingFileActions.get(requestId);
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      pendingFileActions.delete(requestId);
-      const text = uiText(getLang());
-      showFileLinkToast(result.ok
-        ? (pending.mode === 'open' ? (text.fileMenuOpened || 'File opened') : (text.fileMenuRevealed || 'Shown in folder'))
-        : (text.fileMenuActionFailed || 'File action failed'), !result.ok);
+      handleFileMenuResult(result);
     },
     onAiTranslateResult(res) {
       if (runtime.destroyed) return;
@@ -1736,18 +1751,15 @@
   };
 
   function refresh(next) {
+    const previous = cfg;
     cfg = next;
     if (cfg.usageStatsEnabled === false) runtime.cancelNativeQuotaRefresh();
+    refreshFileMenus(previous);
     hydrateToolbarPluginIcons(cfg.pinnedPluginIcons);
     if (!lifecycleStarted) return;
+    runtime.syncWindowUnreadConfig?.();
     applyRootAttrs();
     if (typeof invalidateEffortCutCache === 'function') invalidateEffortCutCache();
-    if (cfg.fileLinkContextMenu === false) {
-      if (runtime.openFileMenu) closeFileLinkMenu();
-      for (const pending of pendingFileActions.values()) clearTimeout(pending.timer);
-      pendingFileActions.clear();
-      clearFileLinkToast();
-    }
     if (cfg.thoughtTranslate === false && typeof teardownThoughtTranslate === 'function') {
       if (typeof hasActiveThoughtTranslateState !== 'function' || hasActiveThoughtTranslateState()) teardownThoughtTranslate();
     }
@@ -1770,12 +1782,12 @@
   }
 
   function destroy() {
-    for (const pending of pendingFileActions.values()) clearTimeout(pending.timer);
-    pendingFileActions.clear();
+    refreshFileMenus(cfg, true);
     teardownCore();
     for (const fn of [
       teardownPinnedStudioDock,
       teardownToolbarPinnedPlugins,
+      teardownLeftSidebar,
       closePeriodicSelector,
       closeContextPopover,
       hideQuotaTip,
@@ -1783,6 +1795,7 @@
       closeFileLinkMenu,
       clearFileLinkToast,
       teardownConversationFork,
+      runtime.teardownBranchEdit,
       closeScriptOutputCard,
       teardownSmoothCarets,
       clearTurnBadges,
