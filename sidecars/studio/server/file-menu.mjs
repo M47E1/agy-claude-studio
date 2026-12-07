@@ -96,9 +96,13 @@ function authorizedNode(roots, filename, { plugin = false } = {}) {
 }
 
 function menuChildEnv(env, platform) {
-  // MCP hosts may themselves be launched with ELECTRON_RUN_AS_NODE and host credentials.
-  const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !/^(ANTIGRAVITY_|AGY_|ELECTRON_|NODE_|LD_PRELOAD$|DYLD_|PATH$)/i.test(key)));
+  // A tool needs GUI/session and user-directory settings, not the MCP host's
+  // provider keys, credentials or language/loader startup overrides.
+  const allowed = new Set(('HOME USER LOGNAME TMPDIR LANG LC_ALL LC_CTYPE LC_MESSAGES DISPLAY WAYLAND_DISPLAY ' +
+    'XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP DESKTOP_SESSION ' +
+    'SYSTEMROOT WINDIR SYSTEMDRIVE USERPROFILE HOMEDRIVE HOMEPATH USERNAME LOCALAPPDATA APPDATA ' +
+    'PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 TEMP TMP').split(' '));
+  const child = Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key.toUpperCase())));
   child.PATH = platform === 'win32' ? path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32') : '/usr/bin:/bin:/usr/local/bin';
   return child;
 }

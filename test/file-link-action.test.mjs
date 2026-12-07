@@ -404,6 +404,27 @@ test('right tree resolves only local row data under open aux tree; no guess, get
   assert.equal(buttonFor(discovery, 'Finder'), undefined);
 });
 
+test('a recycled tree row follows only the committed alternate and declines ambiguous metadata', () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.cfg = { ...f.context.cfg, fileTreeContextMenu: true };
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const { row } = treeFixture(f), first = row.__reactFiber$test;
+  const menu = openMenu(f, row);
+  const root = { tag: 3, stateNode: {} };
+  root.stateNode.current = root;
+  first.return.return = { tag: 3, stateNode: root.stateNode };
+  first.alternate = { stateNode: row, type: 'div',
+    return: { memoizedProps: { node: { type: 'file', path: '/project/current.md' } }, return: root } };
+  pick(menu, 'Show in folder');
+  assert.equal(calls.length, 0);
+  pick(openMenu(f, row), 'Show in folder');
+  assert.equal(calls[0].uri, 'file:///project/current.md');
+  root.stateNode.current = null;
+  const event = eventFor(row);
+  f.api.onDocContextMenu(event);
+  assert.equal(event.prevented, undefined);
+});
+
 function pluginFixture(f) {
   const main = fixtureEl(f.body, 'main', {});
   fixtureEl(main, 'nav', { 'data-testid': 'plugins-tabs' });

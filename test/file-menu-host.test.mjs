@@ -63,6 +63,7 @@ test('launch is limited to a freshly known host workspace and re-detected softwa
   const bin = platform === 'win32' ? 'C:\\Program Files\\Microsoft VS Code\\Code.exe' : platform === 'darwin' ?
     '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code' : '/usr/bin/code';
   const opts = { ...settings, platform, env: {
+    HOME: f.dir, GEMINI_API_KEY: 'fixture', GOOGLE_API_KEY: 'fixture', STUDIO_PRIVATE_FIXTURE: 'fixture',
     ProgramFiles: 'C:\\Program Files', ANTIGRAVITY_LS_ADDRESS: 'stub', ANTIGRAVITY_CSRF_TOKEN: 'stub', ELECTRON_RUN_AS_NODE: '1',
   }, executable: p => installed && p === bin,
   fetchFn: async () => {
@@ -80,6 +81,10 @@ test('launch is limited to a freshly known host workspace and re-detected softwa
   assert.equal(launched[0].cmd, bin);
   assert.deepEqual(launched[0].args, ['-g', f.filename + ':4:2']);
   assert.ok(!('ANTIGRAVITY_CSRF_TOKEN' in launched[0].options.env) && !('ELECTRON_RUN_AS_NODE' in launched[0].options.env));
+  assert.equal(launched[0].options.env.HOME, f.dir);
+  for (const key of ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'STUDIO_PRIVATE_FIXTURE']) {
+    assert.equal(key in launched[0].options.env, false);
+  }
   installed = false;
   assert.equal((await performFileMenuAction({ ...data, mode: 'open-with', toolId: 'vscode' }, opts)).reason, 'tool-unavailable');
   workspace = f.sibling;
@@ -142,11 +147,12 @@ test('file-menu POST is token-checked by Sidecar; Node reply targets only its or
   registerStudioApis({ api: (route, handler, method) => routes.set(route, method) });
   assert.equal(routes.get('/api/file-menu/action'), 'POST');
   const sent = [];
-  let live = { url: 'https://localhost/c/' + cid, loaderId: 'first' };
+  let token = 'world-1';
+  let live = { id: 'main', url: 'https://localhost/c/' + cid, loaderId: 'first' };
   const opts = {
     msg: { mode: 'list-tools', source: 'tree', requestId: 'file-1-1', conversationId: 'not-trusted' },
     session: { send: async (method, params) => sent.push({ method, params }) }, executionContextId: 9,
-    trustedSource: { documentFor: async id => id === 9 ? live : null }, enabled: () => true,
+    trustedSource: { contextToken: id => id === 9 ? token : null, documentFor: async id => id === 9 ? live : null }, enabled: () => true,
     action: async (_data, host) => {
       assert.equal(host.conversationId, cid);
       assert.equal(await host.stillCurrent(), true);
@@ -154,12 +160,35 @@ test('file-menu POST is token-checked by Sidecar; Node reply targets only its or
     },
   };
   await cdp.handleFileMenuBinding(opts);
-  assert.equal(sent[0].params.contextId, 9); assert.equal(sent[0].method, 'Runtime.evaluate');
+  assert.equal(sent[0].params.uniqueContextId, token); assert.equal('contextId' in sent[0].params, false); assert.equal(sent[0].method, 'Runtime.evaluate');
   await cdp.handleFileMenuBinding({ ...opts, action: async (_data, host) => {
     live = { ...live, loaderId: 'second' };
     assert.equal(await host.stillCurrent(), false);
     return { ok: false };
   } });
   await cdp.handleFileMenuBinding({ ...opts, executionContextId: 8, action: () => assert.fail('foreign world') });
+  await cdp.handleFileMenuBinding({ ...opts, action: async (_data, host) => {
+    token = 'world-2';
+    assert.equal(await host.stillCurrent(), false);
+    return { ok: true };
+  } });
+  live.loaderId = '';
+  await cdp.handleFileMenuBinding({ ...opts, action: () => assert.fail('no document identity') });
   assert.equal(sent.length, 1);
+});
+
+test('returning to the same SPA URL does not revive an outstanding file action', async () => {
+  const url = 'https://localhost/c/' + cid;
+  const events = new Map(), frame = { url, id: 'main', loaderId: 'document' };
+  const session = { on: (name, cb) => events.set(name, cb), send: async () => ({ frameTree: { frame } }) };
+  const source = cdp.trackBindingSource(session, { type: 'page', url, title: 'Antigravity', webSocketDebuggerUrl: 'fixture' });
+  events.get('Runtime.executionContextCreated')({ context: {
+    id: 5, uniqueId: 'one-world', auxData: { isDefault: true, frameId: 'main' },
+  } });
+  const origin = await cdp.captureBindingDocument(session, source, 5);
+  assert.equal(await origin.current(), true);
+  events.get('Page.navigatedWithinDocument')({ frameId: 'main', url: url + '?tab=notes' });
+  events.get('Page.navigatedWithinDocument')({ frameId: 'main', url });
+  assert.equal(await origin.current(), false);
+  assert.equal(await (await cdp.captureBindingDocument(session, source, 5)).current(), true);
 });

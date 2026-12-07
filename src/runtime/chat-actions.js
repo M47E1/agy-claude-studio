@@ -113,6 +113,21 @@
     if (!row) return null;
     const key = Object.keys(row).find(k => k.startsWith('__reactFiber$'));
     let fiber = key && ownData(row, key);
+    const alt = ownData(fiber, 'alternate');
+    if (alt) {
+      // A recycled host node can still point at yesterday's Fiber. Read only
+      // the unambiguous committed branch; unknown host layouts retain native UI.
+      const committed = start => {
+        if (ownData(start, 'stateNode') !== row) return false;
+        for (let f = start, d = 0; f && d < 128; f = ownData(f, 'return'), d++) {
+          if (ownData(f, 'tag') === 3) return ownData(ownData(f, 'stateNode'), 'current') === f;
+        }
+        return false;
+      };
+      const first = committed(fiber), second = committed(alt);
+      if (first === second) return null;
+      if (second) fiber = alt;
+    }
     for (let i = 0; fiber && i < 5; i++, fiber = ownData(fiber, 'return')) {
       const host = ownData(fiber, 'stateNode');
       if (i && (typeof ownData(fiber, 'type') === 'string' || host?.nodeType === 1) && !(hostParent && host === hostParent)) break;
@@ -532,7 +547,7 @@
     if (!el || !el.closest) return false;
     return Boolean(
       el.closest(
-        '.ag-cs-sidebar-extensions, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-quota-floating-tip, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
+        '.ag-cs-sidebar-extensions, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-quota-floating-tip, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-branch-recovery, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
           SETTINGS_SEC_ID +
           ', #ag-claude-studio-css, #ag-claude-style-css'
       )
@@ -1128,6 +1143,49 @@
   const editCleanupKey = Symbol.for('ag-cs.branch-edit-cleanup');
   const editButtons = new Map();
   let editRequest = null, editNotice = null, editNoticeTimer = null;
+  // Recovery stays in this renderer only, keyed by conversation. Never write a backup
+  // into another draft or expose its text in the DOM when the host recycles a view.
+  const editBackups = new Map();
+
+  function syncEditBackups(views) {
+    for (const [id, backup] of editBackups) {
+      const owners = Array.from(views).filter(v => v.isConnected && !v.closest(EDIT_EXCLUDE) &&
+        v.getAttribute('data-cascade-id') === id);
+      const view = owners.length === 1 && owners[0];
+      if (backup.node && backup.node.parentElement !== view) {
+        backup.node.remove();
+        backup.node = null;
+      }
+      if (!view || backup.node) continue;
+      const node = document.createElement('div');
+      node.className = 'ag-cs-branch-recovery';
+      node.setAttribute('data-ag-no-i18n', '1');
+      const button = (label, action) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', e => {
+          if (!e.isTrusted || !branchEditEnabled() || editBackups.get(id) !== backup ||
+              !node.isConnected || node.parentElement !== view || view.closest(EDIT_EXCLUDE) ||
+              view.getAttribute('data-cascade-id') !== id) return;
+          e.preventDefault(); e.stopPropagation();
+          action();
+        });
+        node.appendChild(b);
+      };
+      const ui = uiText(getLang());
+      button(ui.branchEditSaveOriginal, () => {
+        const url = URL.createObjectURL(new Blob([backup.text], { type: 'text/plain;charset=utf-8' }));
+        try {
+          const a = document.createElement('a');
+          a.href = url; a.download = 'original-message.txt'; a.click();
+        } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      });
+      button(ui.branchEditDiscard, () => { node.remove(); editBackups.delete(id); });
+      view.appendChild(node);
+      backup.node = node;
+    }
+  }
 
   function branchEditEnabled() {
     return !runtime.destroyed && runtime.cfg.branchEditResend === true &&
@@ -1144,6 +1202,8 @@
   function teardownBranchEdit() {
     if (editRequest) editRequest.cancelled = true;
     clearEditNotice();
+    for (const backup of editBackups.values()) backup.node?.remove();
+    editBackups.clear();
     for (const btn of editButtons.values()) btn.remove();
     editButtons.clear();
     if (globalThis[editCleanupKey] === teardownBranchEdit) delete globalThis[editCleanupKey];
@@ -1200,7 +1260,7 @@
     if (ed.tagName === 'TEXTAREA') {
       if (!Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value')?.set) return null;
     } else if ((!filled && ed.textContent !== '') || ed.querySelector('[contenteditable="false"], img') ||
-        ed.__lexicalEditor?.isComposing?.() || typeof window.DataTransfer !== 'function' ||
+        ed.__lexicalEditor?.isComposing?.() || ed.__lexicalEditor?.isEditable?.() === false || typeof window.DataTransfer !== 'function' ||
         typeof window.ClipboardEvent !== 'function') return null;
     return { view, id, ed, filled };
   }
@@ -1238,12 +1298,12 @@
       if (!branchEditEnabled() || !btn.isConnected || row.closest(EDIT_VIEW) !== initialView ||
           row.closest(EDIT_EXCLUDE) || row.closest('fieldset[disabled]')) return null;
       const composer = editComposer(initialView, editStatus());
-      const target = composer && forkCore.inspectBranchEditTarget(row, initialView, composer.id);
+      const target = composer && !editBackups.has(composer.id) && forkCore.inspectBranchEditTarget(row, initialView, composer.id);
       return target && { ...target, ...composer };
     };
     const req = {};
     editRequest = req;
-    let confirmed = false;
+    let confirmed = false, original = null, restored = false;
     try {
       const from = resolve();
       const warning = uiText(getLang()).branchEditConfirm;
@@ -1252,6 +1312,7 @@
       const current = resolve();
       if (req.cancelled || !current || from.id !== current.id || from.ed !== current.ed ||
           from.handler !== current.handler || from.stepIndex !== current.stepIndex || from.text !== current.text) return;
+      original = { id: current.id, text: current.text };
       const revert = current.handler;
       const result = await revert(current.stepIndex);
       if (req.cancelled || !branchEditEnabled()) return;
@@ -1259,11 +1320,12 @@
       if (!initialView.isConnected || initialView.getAttribute('data-cascade-id') !== from.id) return;
       const after = editComposer(initialView, editStatus(), from.text);
       if (!after) throw new Error();
-      if (after.filled) return; // Some hosts already restore the original text.
+      if (after.filled) { restored = true; return; } // Some hosts restore the original text.
       const focused = document.activeElement;
       if ((focused && ![document.body, document.documentElement, btn, after.ed].includes(focused)) ||
           document.hidden || document.hasFocus?.() === false) return;
-      if (!await fillEditDraft(after, from.text, req)) throw new Error();
+      restored = await fillEditDraft(after, from.text, req);
+      if (!restored) throw new Error();
     } catch {
       if (confirmed && !req.cancelled && branchEditEnabled()) {
         clearEditNotice();
@@ -1277,6 +1339,10 @@
       }
     } finally {
       if (editRequest === req) editRequest = null;
+      if (original && !restored && !req.cancelled && branchEditEnabled()) {
+        editBackups.set(original.id, { text: original.text });
+        syncEditBackups(document.querySelectorAll(EDIT_VIEW));
+      }
     }
   }
 
@@ -1286,10 +1352,11 @@
     const active = new Set();
     try {
       const views = document.querySelectorAll(EDIT_VIEW);
+      syncEditBackups(views);
       const state = views.length ? editStatus() : null;
       for (const view of views) {
         const composer = editComposer(view, state);
-        if (!composer) continue;
+        if (!composer || editBackups.has(composer.id)) continue;
         for (const row of view.querySelectorAll(EDIT_ROW)) {
           if (row.closest(EDIT_VIEW) !== view || row.closest(EDIT_EXCLUDE) || row.closest('fieldset[disabled]') ||
               !forkCore?.inspectBranchEditTarget(row, view, composer.id)) continue;

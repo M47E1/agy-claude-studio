@@ -43,6 +43,7 @@ function fixture(t) {
     getLang: () => 'en', uiText: () => ({
       branchEditLabel: 'Edit from here', branchEditConfirm: 'Remove this message and later replies?',
       branchEditUnavailable: 'Check the conversation and your draft.',
+      branchEditSaveOriginal: 'Save original message (.txt)', branchEditDiscard: 'Discard backup',
     }),
     findHostReduxStore: () => ({ getState: () => state }),
   };
@@ -142,6 +143,7 @@ test('missing or ambiguous composer, active generation, pending input and rich/t
     f => { f.ed._agCsComposing = true; },
     f => { f.make('span', 'attachment-preview', f.card); },
     f => { f.ed.__lexicalEditor = null; },
+    f => { f.ed.__lexicalEditor.isEditable = () => false; },
   ]) {
     const f = fixture(t);
     const staleBtn = f.sync();
@@ -233,6 +235,38 @@ test('a paste that was swallowed is reported, and host-restored text is not past
   assert.deepEqual(restored.calls, [0]);
   assert.deepEqual(restored.events, []);
   assert.equal(restored.doc.querySelector('.ag-cs-branch-edit-notice'), null);
+});
+
+test('failed restoration leaves an exact user-downloadable backup only in the original conversation', async t => {
+  const f = fixture(t);
+  f.ed.dispatchEvent = () => {};
+  f.click(); await tick();
+  let backup = f.view.querySelector('.ag-cs-branch-recovery');
+  assert.ok(backup);
+  const saved = [];
+  f.sandbox.URL = { createObjectURL(blob) { saved.push(blob); return 'blob:fixture'; }, revokeObjectURL() {} };
+  f.sandbox.Blob = Blob;
+  const create = f.doc.createElement.bind(f.doc);
+  f.doc.createElement = tag => {
+    const el = create(tag);
+    if (tag === 'a') el.click = () => {};
+    return el;
+  };
+  const save = backup.querySelector('button');
+  save.dispatch('click', { isTrusted: false });
+  f.view.setAttribute('data-cascade-id', 'other');
+  save.dispatch('click', { isTrusted: true });
+  f.sync();
+  assert.equal(saved.length, 0);
+  assert.equal(f.view.querySelector('.ag-cs-branch-recovery'), null);
+  f.view.setAttribute('data-cascade-id', cid);
+  assert.equal(f.sync(), null, 'do not overwrite an outstanding backup');
+  backup = f.view.querySelector('.ag-cs-branch-recovery');
+  backup.querySelector('button').dispatch('click', { isTrusted: true });
+  assert.equal(await saved[0].text(), text);
+  backup.querySelectorAll('button')[1].dispatch('click', { isTrusted: true });
+  assert.equal(f.view.querySelector('.ag-cs-branch-recovery'), null);
+  assert.ok(f.sync());
 });
 
 test('a synchronous focus listener cannot retarget a recycled editor to a second idle conversation', async t => {

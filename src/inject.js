@@ -82,18 +82,13 @@ function shortTitle(page) {
 // Both standalone --watch and the MCP watcher use this bridge. Provider settings stay in Node.
 async function handleThoughtTranslateBinding(session, msg, trustedSource, executionContextId, host = require('./cdp')) {
   const requestId = String(msg.requestId || '').slice(0, 100);
-  const token = trustedSource.contextToken?.(executionContextId);
-  const stillCurrent = () => !session.closed && trustedSource.contextToken?.(executionContextId) === token;
-  if (!requestId || !token || !stillCurrent() || !await trustedSource(executionContextId, true) || !stillCurrent()) return;
+  if (!requestId) return;
+  const origin = await (host.captureBindingDocument || cdpApi.captureBindingDocument)(session, trustedSource, executionContextId);
+  if (!origin) return;
   const reply = async (fields) => {
-    if (!stillCurrent()) return false;
-    const expression = `window.__agClaudeStudio?.onAiTranslateResult?.(${JSON.stringify({ requestId, ...fields })})`;
-    try {
-      const result = await session.send('Runtime.evaluate', { expression, uniqueContextId: token, returnByValue: true });
-      return !result?.exceptionDetails && stillCurrent();
-    } catch {
-      return false; // The original world may have been destroyed after the check.
-    }
+    const expression = `typeof window.__agClaudeStudio?.onAiTranslateResult === 'function' && window.__agClaudeStudio.onAiTranslateResult?.(${JSON.stringify({ requestId, ...fields })})`;
+    const result = await origin.evaluate(expression);
+    return !!result && !result.exceptionDetails && result.result?.value !== false && await origin.current();
   };
   try {
     const cfg = host.readConfig();
@@ -499,7 +494,8 @@ async function watch({
             });
             return;
           }
-          if (['fileLinkContextMenu', 'fileTreeContextMenu', 'pluginCardContextMenu'].includes(msg?.key) && !await trustedSource(executionContextId, false)) return;
+          const origin = await cdpApi.captureBindingDocument(session, trustedSource, executionContextId, false);
+          if (!origin?.sameWorld() || entry.retired || !enabled()) return;
           if (msg && msg.action === 'syncPeriodicElements') {
             const requestId = String(msg.requestId || '');
             if (periodicSyncInFlight) return;
@@ -518,7 +514,7 @@ async function watch({
                   if (item) await apply(item, { refreshOnly: true }).catch(() => {});
                 }
                 if (!session.closed) {
-                  await session
+                  await origin
                     .evaluate(
                       `window.__agCsOnPeriodicSyncResult && window.__agCsOnPeriodicSyncResult(${JSON.stringify({
                         requestId,
@@ -536,7 +532,7 @@ async function watch({
               } catch (err) {
                 log(`[!] AI Studio 元素同步失败: ${err?.message || err}`);
                 if (!session.closed) {
-                  await session
+                  await origin
                     .evaluate(
                       `window.__agCsOnPeriodicSyncResult && window.__agCsOnPeriodicSyncResult(${JSON.stringify({
                         requestId,
