@@ -95,7 +95,7 @@
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
       data-ag-cs-step-timeline data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
-      data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
+      data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
       if (!el) return;
@@ -814,7 +814,7 @@
     if (
       ev?.target?.closest &&
       ev.target.closest(
-        'button[data-testid="thinking-collapsible-trigger"], button[data-testid="tool-group-collapsible"], button[data-testid="worked-for-collapsible"], [data-step-index] .group.flex.w-full.min-w-0.items-center'
+        'button[data-testid="thinking-collapsible-trigger"], button[data-testid="tool-group-collapsible"], button[data-testid="worked-for-collapsible"], [data-step-index] .group.flex.items-center, [data-step-index] button, [data-step-index] [role="button"]'
       )
     ) {
       scheduleSync();

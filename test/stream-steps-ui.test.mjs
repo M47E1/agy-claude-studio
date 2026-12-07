@@ -722,3 +722,219 @@ test('runtime edge cases: wfBtn reuse, Layout 1 nested plan-chip, tool-group ins
     dom.cleanup();
   }
 });
+
+test('merged Fiber segments take precedence once, in order; malformed sections and React children are not traversed', () => {
+  const progress = makePlannerStep({ response: 'About to read' });
+  const read = makeGenericStep('read_file');
+  const one = Object.freeze({ steps: Object.freeze([progress]) });
+  const two = Object.freeze({ steps: Object.freeze([read]) });
+  const props = Object.freeze({
+    segment: one, segments: Object.freeze([null, one, {}, { steps: 'not steps' }, two]),
+    get children() { throw new Error('React children must not be read'); },
+  });
+  const flat = core.getSegmentSteps(props);
+  assert.deepEqual(flat, [progress, read]);
+  assert.deepEqual(core.summarizeWorkedForSteps(flat), { progress: 1, tools: 1, thoughts: 0 });
+  assert.equal(core.getSegmentSteps({ segment: one }), one.steps);
+  assert.equal(core.getSegmentSteps({ segments: [null], segment: one }), one.steps);
+  assert.deepEqual(core.getSegmentSteps({ segments: [] }), []);
+  assert.equal(core.getSegmentSteps({ steps: [read], children: { props: { segment: two } } }), null);
+  assert.equal(core.getSegmentSteps({ segments: [null, 1, {}] }), null);
+});
+
+test('group summaries count visible actions (not distinct files) in five locales', () => {
+  const counts = core.summarizeToolGroupSteps([
+    makeGenericStep('read_file'), makeGenericStep('grep_search'),
+    makeGenericStep('run_command'), { step: { case: 'writeToFile' } },
+    makeGenericStep('unknown'), makeGenericStep('update_steps'), makeGenericStep('edit_file', { hidden: true }),
+    makePlannerStep({ response: 'done' }), { step: { case: 'contextSummary' } }, null, {},
+  ]);
+  assert.deepEqual(counts, { lookups: 2, commands: 1, edits: 1, other: 1 });
+  for (const [lang, expected] of Object.entries({
+    'zh-CN': '· 2 次查阅 · 1 条命令 · 1 次编辑 · 1 项其他操作',
+    'zh-TW': '· 2 次查閱 · 1 道指令 · 1 次編輯 · 1 項其他操作',
+    yue: '· 2 次查閱 · 1 條指令 · 1 次修改 · 1 項其他操作',
+    en: '· 2 lookups · 1 command · 1 edit · 1 other action',
+    ja: '· 参照 2件 · コマンド 1件 · 編集 1件 · その他 1件',
+  })) assert.equal(core.formatToolGroupSummary(counts, lang), expected);
+  assert.equal(core.formatToolGroupSummary({ commands: -1, edits: NaN, other: 0 }, 'en'), '');
+  assert.equal(core.formatToolGroupSummary(core.summarizeToolGroupSteps(null), 'ja'), '');
+});
+
+// Exercise only this synchronous renderer domain so host changes and stale-marker
+// removal can be checked between consecutive passes, without other plugins or timers.
+function streamFixture() {
+  const dom = createMiniDom();
+  const cfg = { stepTimelineStyle: 'card', workedForSummary: true, language: 'en' };
+  const runtime = { cfg, streamStepsCore: core, getLang: () => cfg.language,
+    isOwnPluginNode: el => Boolean(el.closest('.ag-cs-thought-tr-bar, .ag-cs-fork-btn')) };
+  const factory = require('../src/runtime/stream-steps.js');
+  const api = vm.runInNewContext('(' + factory.toString() + ')(runtime)', { runtime, document: dom.sandbox.document });
+  const tag = (tagName, attrs = {}, text = '', className = '') => dom.makeEl(tagName, { attrs, text, className });
+  dom.docEl.setAttribute('data-ag-cs-style', '1');
+  return { ...dom, cfg, tag, sync() { api.syncStreamStepVisuals(); api.syncWorkedForSummaries(); } };
+}
+
+test('timeline uses owned header candidates and immediate panel slots, not controls in replies or nested steps', () => {
+  const { tag, body, sync } = streamFixture();
+  const build = (...children) => {
+    const step = tag('div', { 'data-step-index': '1' });
+    body.appendChild(step);
+    step.append(...children);
+    return step;
+  };
+  const plugin = tag('button', {}, 'Ran plugin', 'ag-cs-fork-btn');
+  const fallback = tag('button', { 'aria-expanded': 'true' }, 'Ran a test');
+  const translation = tag('div', {}, '', 'ag-cs-thought-tr-bar');
+  const detail = tag('div', {}, 'test output');
+  build(plugin, fallback, translation, detail);
+  const role = tag('div', { role: 'button' }, 'Edited notes');
+  const layout = tag('div'); layout.appendChild(role); build(layout);
+  const secondary = tag('button', {}, 'Read secondary');
+  const preferred = tag('div', {}, 'Edited notes', 'group flex items-center');
+  build(secondary, preferred);
+  const nested = build(tag('button', {}, 'Ran nested'));
+  nested.remove();
+  const outerHeader = tag('button', {}, 'Read outer');
+  build(nested, outerHeader);
+
+  const unsafe = [];
+  for (const [attrs, className] of [
+    [{ 'data-testid': 'planner-response-text' }, ''],
+    [{ 'data-testid': 'agent-response' }, ''],
+    [{}, 'select-text md-divider-spacing'],
+  ]) {
+    const think = tag('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' });
+    const answer = tag('div', attrs, 'Actual answer', className);
+    const wrapper = tag('div'); wrapper.appendChild(answer);
+    build(think, wrapper);
+    const readMore = tag('button', { 'aria-expanded': 'true' }, 'Read more', className || 'group flex items-center');
+    const response = tag('div', attrs, 'Answer', className);
+    const readMoreBody = tag('div');
+    build(response, readMore, readMoreBody);
+    unsafe.push(wrapper, answer, readMore, readMoreBody);
+  }
+  const unrelated = tag('div', {}, '', 'overflow-y-auto');
+  const trigger = tag('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' });
+  build(trigger, tag('button', {}, 'Another control'), unrelated);
+  sync();
+  assert.equal(fallback.getAttribute('data-ag-cs-step-icon'), 'terminal');
+  assert.equal(detail.getAttribute('data-ag-cs-step-body'), 'tool-detail');
+  assert.equal(role.getAttribute('data-ag-cs-step-icon'), 'edit');
+  assert.equal(preferred.getAttribute('data-ag-cs-step-icon'), 'edit');
+  assert.equal(outerHeader.getAttribute('data-ag-cs-step-icon'), 'file');
+  assert.equal(nested.firstElementChild.getAttribute('data-ag-cs-step-icon'), 'terminal');
+  for (const el of [secondary, plugin, translation, unrelated, ...unsafe]) {
+    assert.equal(el.hasAttribute('data-ag-cs-step-icon') || el.hasAttribute('data-ag-cs-step-body'), false);
+  }
+  fallback.setAttribute('aria-expanded', 'false');
+  sync();
+  assert.equal(detail.hasAttribute('data-ag-cs-step-body'), false);
+});
+
+test('merged card and group summaries are local, child-free, live, and clear on collapse, disable and orphan teardown', () => {
+  const dom = streamFixture();
+  const { tag, body, cfg, sync } = dom;
+  const card = tag('div'), row = tag('div', {}, '', 'flex'), panel = tag('div');
+  const wf = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'true' });
+  const chip = tag('button', { 'data-testid': 'step-plan-chip' });
+  const progress = makePlannerStep({ response: 'Next: editing' });
+  const edit = makeGenericStep('edit_file'), run = makeGenericStep('run_command');
+  const singular = { steps: [progress] };
+  wf.__reactFiber$test = { stateNode: wf, return: { memoizedProps: {
+    segment: singular, segments: [singular, { steps: [edit, run] }],
+  } } };
+  const group = (props, parent, boundary = null) => {
+    const btn = tag('button', { 'data-testid': 'tool-group-collapsible' });
+    btn.__reactFiber$test = { stateNode: btn, return: { stateNode: boundary, memoizedProps: props } };
+    parent.appendChild(btn);
+    return btn;
+  };
+  const grp = group({ toolGroup: { steps: [edit, run] } }, panel);
+  const second = group({ group: { steps: [run] } }, panel);
+  const noFiber = group(null, panel); delete noFiber.__reactFiber$test;
+  const cardNotGroup = group({ segment: { steps: [run] }, groupSteps: [edit] }, panel);
+  const bareSteps = group({ steps: [edit] }, panel);
+  const pastBoundary = group({ groupSteps: [edit] }, panel, panel);
+  const outside = group({ groupSteps: [run] }, body);
+  // A legitimate expanded card may contain an intermediate response in an indexed step.
+  const step = tag('div', { 'data-step-index': '2' });
+  step.appendChild(tag('div', { 'data-testid': 'planner-response-text' }, 'Intermediate update'));
+  panel.appendChild(step);
+  row.append(wf, chip); card.append(row, panel); body.appendChild(card);
+
+  const guarded = [wf, grp, second].map(btn => {
+    const label = tag('span', {}, 'Host label'), chevron = tag('svg');
+    btn.append(label, chevron);
+    Object.freeze(btn.children);
+    return () => {
+      assert.equal(btn.children.length, 2);
+      assert.equal(btn.children[0], label);
+      assert.equal(btn.children[1], chevron);
+      assert.equal(btn.textContent, 'Host label');
+    };
+  });
+  const check = () => guarded.forEach(checkButton => checkButton());
+  sync(); check();
+  assert.equal(panel.getAttribute('data-ag-cs-step-body'), 'steps');
+  assert.equal(row.getAttribute('data-ag-cs-wf-row-summary'), '· 1 update · 2 tools');
+  assert.equal(grp.getAttribute('data-ag-cs-tool-counts'), '· 1 command · 1 edit');
+  assert.equal(second.getAttribute('data-ag-cs-tool-counts'), '· 1 command');
+  for (const btn of [noFiber, cardNotGroup, bareSteps, pastBoundary, outside]) {
+    assert.equal(btn.hasAttribute('data-ag-cs-tool-counts'), false);
+  }
+  chip.remove();
+  wf.remove(); panel.remove(); card.append(wf, panel); // host switches to direct layout
+  cfg.language = 'ja';
+  grp.__reactFiber$test.return.memoizedProps.toolGroup.steps = [run, run];
+  delete second.__reactFiber$test;
+  sync(); check();
+  assert.equal(grp.getAttribute('data-ag-cs-tool-counts'), '· コマンド 2件');
+  assert.equal(second.hasAttribute('data-ag-cs-tool-counts'), false);
+  assert.equal(wf.getAttribute('data-ag-cs-wf-text'), '· 進捗 1件 · ツール 2件');
+  assert.equal(row.hasAttribute('data-ag-cs-wf-row-summary'), false);
+  wf.setAttribute('aria-expanded', 'false');
+  sync(); check();
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  wf.setAttribute('aria-expanded', 'true');
+  cfg.stepTimelineStyle = 'off';
+  sync(); check();
+  assert.equal(panel.hasAttribute('data-ag-cs-step-body'), false);
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), true, 'counts follow workedForSummary, not timeline style');
+  cfg.workedForSummary = false;
+  sync(); check();
+  assert.equal(wf.hasAttribute('data-ag-cs-wf-text'), false);
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  cfg.workedForSummary = true;
+  sync();
+  vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox); // no live controller
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  check();
+  assert.match(STYLE_CSS, /\[data-ag-cs-wf-text\] > span \+ svg:last-child\s*\{\s*order:\s*1;/);
+  assert.match(STYLE_CSS, /content:\s*attr\(data-ag-cs-tool-counts\)/);
+});
+
+test('a missing card Fiber does not borrow conversation-wide segments', () => {
+  const { tag, body, sync } = streamFixture();
+  const view = tag('div', { 'data-testid': 'conversation-view' }), card = tag('div');
+  const wf = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'false' });
+  wf.__reactFiber$test = { stateNode: wf, return: { stateNode: card, return: { stateNode: view,
+    return: { memoizedProps: { segments: [{ steps: [makeGenericStep('run_command')] }] } },
+  } } };
+  card.appendChild(wf); view.appendChild(card); body.appendChild(view);
+  sync();
+  assert.equal(wf.hasAttribute('data-ag-cs-wf-text'), false);
+});
+
+test('a missing expanded panel does not absorb an adjacent collapsed card or its retained groups', () => {
+  const { tag, body, sync } = streamFixture();
+  const expanded = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'true' });
+  const card = tag('div'), header = tag('div'), retained = tag('div');
+  const collapsed = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'false' });
+  const group = tag('button', { 'data-testid': 'tool-group-collapsible' });
+  group.__reactFiber$test = { memoizedProps: { groupSteps: [makeGenericStep('run_command')] } };
+  header.appendChild(collapsed); retained.appendChild(group); card.append(header, retained); body.append(expanded, card);
+  sync();
+  assert.equal(card.hasAttribute('data-ag-cs-step-body'), false);
+  assert.equal(group.hasAttribute('data-ag-cs-tool-counts'), false);
+});

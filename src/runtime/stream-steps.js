@@ -10,6 +10,14 @@
   const taggedStepBodyEls = new Set();
   const taggedWfSummaryEls = new Set();
   const taggedWfRowSummaryEls = new Set();
+  const taggedGroupCountEls = new Set();
+  const EXPLICIT_RESPONSE = '[data-testid="planner-response-text"], .planner-response-text, [data-testid="agent-response"]';
+  const RESPONSE = `${EXPLICIT_RESPONSE}, .select-text.md-divider-spacing`;
+  const COLLAPSIBLE = '[data-testid="thinking-collapsible-trigger"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"]';
+  const NON_TOOL = `${RESPONSE}, ${COLLAPSIBLE}, [data-testid="agent-loading"]`;
+  const WORKED_BUTTON = 'button[data-testid="worked-for-collapsible"]';
+  const GROUP_BUTTON = 'button[data-testid="tool-group-collapsible"]';
+  const HEADER = '.group.flex.items-center, button, [role="button"]';
   const wfSummaryCache = new WeakMap();
   const streamStepCache = new WeakMap();
   const tgVisualCache = new WeakMap();
@@ -55,75 +63,114 @@
   }
 
   function findSegmentStepsFromFiber(wfBtn) {
+    const row = wfBtn.parentElement;
+    const splitHeader = row && Array.from(row.children).every(el =>
+      el === wfBtn || runtime.isOwnPluginNode(el) || isPlanChipSlot(el));
+    const card = splitHeader && row.classList.contains('flex') ? row.parentElement : row;
     let cur = getElementReactFiber(wfBtn);
     for (let i = 0; i < 16 && cur; i += 1, cur = cur.return) {
-      const props = cur.memoizedProps;
-      if (props && props.segment && Array.isArray(props.segment.steps)) {
-        return props.segment.steps;
-      }
+      const node = cur.stateNode;
+      if (node?.nodeType === 1 && (node === document.body ||
+          node.matches('[data-testid="conversation-view"], [data-step-rows="true"]') || !card?.contains(node))) break;
+      const steps = streamStepsCore.getSegmentSteps(cur.memoizedProps);
+      if (steps !== null) return steps;
     }
     return null;
   }
 
-  // Inspect a wrapper chain, not the entire subtree: a real grouped step body
-  // can contain intermediate planner responses alongside its tools.
-  function isReplyBody(body) {
-    for (let el = body; el?.tagName === 'DIV'; el = el.children[0]) {
-      const id = el.getAttribute('data-testid');
-      if (id === 'planner-response-text' || id === 'agent-response') return true;
-      if (el.matches?.('.select-text.md-divider-spacing') &&
-          (el === body || !body.classList.contains('overflow-y-auto'))) return true;
-      if (el.hasAttribute('data-step-index') || el.childElementCount !== 1) break;
+  function findToolGroupSteps(btn, body) {
+    for (let cur = getElementReactFiber(btn), i = 0; i < 16 && cur; i++, cur = cur.return) {
+      const node = cur.stateNode;
+      if (node?.nodeType === 1 && (node === body || !body.contains(node))) break;
+      const props = cur.memoizedProps;
+      // A segment/turn is not a group. Never substitute its unqualified steps.
+      if (props?.segment || props?.segments) break;
+      const steps = props?.toolGroup?.steps ?? props?.group?.steps ?? props?.groupSteps;
+      if (Array.isArray(steps)) return steps;
     }
-    return false;
+    return null;
+  }
+
+  function isPlanChipSlot(el) {
+    return el.getAttribute('data-testid') === 'step-plan-chip' ||
+      (el.tagName === 'DIV' && el.children.length === 1 &&
+       el.children[0].getAttribute('data-testid') === 'step-plan-chip' &&
+       !el.classList.contains('overflow-y-auto'));
+  }
+
+  function nextHostSibling(el) {
+    let next = el?.nextElementSibling;
+    while (next && runtime.isOwnPluginNode(next)) next = next.nextElementSibling;
+    return next;
+  }
+
+  function contentPanel(el) {
+    if (el?.tagName !== 'DIV' ||
+        el.matches(`${RESPONSE}, [data-step-index], [role="button"], [data-testid="agent-loading"]`) ||
+        isPlanChipSlot(el)) return null;
+    // A neighbouring answer may be wrapped. A real card, however, can contain
+    // intermediate planner replies inside its OWN indexed steps, alongside tools.
+    // A real thought scroll panel (overflow-y-auto) can also host Markdown with
+    // .select-text.md-divider-spacing typography without being a final reply.
+    const childResponseSel = el.classList.contains('overflow-y-auto') ? EXPLICIT_RESPONSE : RESPONSE;
+    let embeddedReply = false;
+    for (const child of el.children) {
+      if (child.matches(childResponseSel) || child.matches(WORKED_BUTTON)) return null;
+      if (!child.firstElementChild && !child.children?.length) continue;
+      for (const reply of child.querySelectorAll(`${childResponseSel}, ${WORKED_BUTTON}`)) {
+        if (reply.matches(WORKED_BUTTON)) return null; // a neighbouring card, not our body
+        const step = reply.closest('[data-step-index]');
+        if (!step || !el.contains(step)) return null;
+        embeddedReply = true;
+      }
+    }
+    if (embeddedReply && !el.classList.contains('overflow-y-auto') &&
+        !el.querySelector(COLLAPSIBLE) &&
+        !Array.from(el.querySelectorAll('[data-step-index]')).some(step =>
+          !step.matches(RESPONSE) && !step.querySelector(RESPONSE))) return null;
+    return el;
   }
 
   function findCollapsibleBodyForTrigger(triggerBtn) {
-    if (!triggerBtn) return null;
-    const parent = triggerBtn.parentElement;
+    const parent = triggerBtn?.parentElement;
     if (!parent) return null;
-    const pickDirectBody = (container, afterEl) => {
-      if (!container || !container.children) return null;
-      let startIdx = -1;
-      for (let i = 0; i < container.children.length; i += 1) {
-        if (container.children[i] === afterEl) {
-          startIdx = i + 1;
-          break;
-        }
-      }
-      if (startIdx < 0) return null;
-      for (let i = startIdx; i < container.children.length; i += 1) {
-        const ch = container.children[i];
-        if (!ch || ch === triggerBtn || ch === afterEl || runtime.isOwnPluginNode(ch)) continue;
-        // false means we hit an ownership boundary. Do not resume above a flex row.
-        if (ch.tagName === 'BUTTON' && /^(thinking-collapsible-trigger|tool-group-collapsible|worked-for-collapsible)$/.test(ch.getAttribute('data-testid') || '')) return false;
-        if (ch.tagName !== 'DIV') continue;
-        if (ch.classList && ch.classList.contains('ag-cs-thought-tr-bar')) continue;
-        if (ch.getAttribute && ch.getAttribute('data-testid') === 'step-plan-chip') continue;
-        if (isReplyBody(ch)) return false;
-        if (ch.classList && ch.classList.contains('overflow-y-auto')) return ch;
-      }
-      return null;
-    };
-    const direct = pickDirectBody(parent, triggerBtn);
-    if (direct !== null) return direct || null;
-    const parentIsFlex = Boolean(parent.classList && parent.classList.contains('flex'));
-    if (parent.parentElement && parentIsFlex) {
-      const parentSiblingBody = pickDirectBody(parent.parentElement, parent);
-      if (parentSiblingBody) return parentSiblingBody;
+    const next = nextHostSibling(triggerBtn);
+    if (next && !isPlanChipSlot(next)) return contentPanel(next);
+    // In the second host layout only a header row separates the trigger from the panel.
+    // Do not climb out of a step, or search across unrelated controls for a scroll DIV.
+    if (parent.hasAttribute('data-step-index')) return null;
+    const headerOnly = Array.from(parent.children).every(el =>
+      el === triggerBtn || runtime.isOwnPluginNode(el) || isPlanChipSlot(el));
+    if (!headerOnly) return null;
+    const panel = nextHostSibling(parent);
+    if (panel && (next || (parent.classList.contains('flex') && panel.classList.contains('overflow-y-auto')))) {
+      return contentPanel(panel);
     }
-    if (parentIsFlex) return null;
-    const next = triggerBtn.nextElementSibling;
-    if (
-      next &&
-      next.tagName === 'DIV' &&
-      !runtime.isOwnPluginNode(next) &&
-      !isReplyBody(next) &&
-      !(next.classList && next.classList.contains('ag-cs-thought-tr-bar')) &&
-      !(next.getAttribute && next.getAttribute('data-testid') === 'step-plan-chip') &&
-      !(typeof next.querySelector === 'function' && next.querySelector('[data-testid="step-plan-chip"]'))
-    ) {
-      return next;
+    return null;
+  }
+
+  function isOwnedStepHeader(el, stepEl) {
+    return el && el.matches(HEADER) && !runtime.isOwnPluginNode(el) &&
+      el.closest('[data-step-index]') === stepEl &&
+      !el.closest(`${RESPONSE}, ${COLLAPSIBLE}, [data-testid="agent-loading"], [data-testid="step-plan-chip"], pre, code`);
+  }
+
+  function findStepHeader(stepEl) {
+    // Keep the established row layout first. In a class-free layout look only at
+    // the direct row (or a sole layout wrapper), never action buttons deep in output.
+    const preferred = stepEl.querySelector('.group.flex.items-center');
+    if (isOwnedStepHeader(preferred, stepEl)) return preferred;
+    if (preferred) {
+      for (const row of stepEl.querySelectorAll('.group.flex.items-center')) {
+        if (isOwnedStepHeader(row, stepEl)) return row;
+      }
+    }
+    const children = Array.from(stepEl.children).filter(el => !runtime.isOwnPluginNode(el));
+    const direct = children.find(el => isOwnedStepHeader(el, stepEl));
+    if (direct) return direct;
+    if (children.length === 1 && children[0].tagName === 'DIV') {
+      const row = Array.from(children[0].children).find(el => !runtime.isOwnPluginNode(el));
+      if (isOwnedStepHeader(row, stepEl)) return row;
     }
     return null;
   }
@@ -155,7 +202,8 @@
   }
 
   function clearWorkedForSummaries() {
-    if (!taggedWfSummaryEls.size && !taggedWfRowSummaryEls.size) return;
+    for (const el of taggedGroupCountEls) setElAttrIfChanged(el, 'data-ag-cs-tool-counts', '');
+    taggedGroupCountEls.clear();
     for (const el of taggedWfSummaryEls) {
       try {
         el.removeAttribute('data-ag-cs-wf-text');
@@ -198,7 +246,7 @@
     }
 
     // 2. Tool-group collapsibles & expanded step bodies
-    const tgBtns = document.querySelectorAll('button[data-testid="tool-group-collapsible"]');
+    const tgBtns = document.querySelectorAll(GROUP_BUTTON);
     for (const btn of tgBtns) {
       if (!btn || runtime.isOwnPluginNode(btn)) continue;
       const tgText = (btn.textContent || '').trim().slice(0, 140);
@@ -227,7 +275,7 @@
     }
 
     // 3. Expanded Worked-for step bodies
-    const wfBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
+    const wfBtns = document.querySelectorAll(WORKED_BUTTON);
     for (const btn of wfBtns) {
       if (!btn || runtime.isOwnPluginNode(btn)) continue;
       if (btn.getAttribute('aria-expanded') === 'true') {
@@ -247,26 +295,17 @@
       const stepIdx = stepEl.getAttribute ? stepEl.getAttribute('data-step-index') || '' : '';
       const stepChildCount = stepEl.childElementCount ?? stepEl.children?.length ?? -1;
       const cachedStep = streamStepCache.get(stepEl);
-      if (
-        cachedStep &&
-        cachedStep.skip &&
-        cachedStep.stepIdx === stepIdx &&
-        cachedStep.stepChildCount === stepChildCount &&
-        cachedStep.nonToolEl &&
-        cachedStep.nonToolEl.isConnected !== false &&
-        (typeof stepEl.contains !== 'function' || stepEl.contains(cachedStep.nonToolEl))
-      ) {
-        continue;
-      }
+      if (cachedStep?.nonTool && cachedStep.stepIdx === stepIdx && cachedStep.stepChildCount === stepChildCount &&
+          cachedStep.nonTool.closest('[data-step-index]') === stepEl && cachedStep.nonTool.matches(NON_TOOL) &&
+          !runtime.isOwnPluginNode(cachedStep.nonTool)) continue;
 
       let headerRow = null;
       let iconKind = null;
       if (
         cachedStep &&
-        !cachedStep.skip &&
         cachedStep.stepIdx === stepIdx &&
         cachedStep.stepChildCount === stepChildCount &&
-        cachedStep.headerRow &&
+        isOwnedStepHeader(cachedStep.headerRow, stepEl) &&
         cachedStep.headerRow.isConnected !== false &&
         (typeof stepEl.contains !== 'function' || stepEl.contains(cachedStep.headerRow))
       ) {
@@ -280,28 +319,15 @@
       }
 
       if (!headerRow) {
-        const nonToolEl =
-          stepEl.querySelector('[data-testid="thinking-collapsible-trigger"]') ||
-          stepEl.querySelector('[data-testid="tool-group-collapsible"]') ||
-          stepEl.querySelector('[data-testid="worked-for-collapsible"]') ||
-          stepEl.querySelector('[data-testid="planner-response-text"]') ||
-          stepEl.querySelector('[data-testid="agent-loading"]');
-        if (nonToolEl) {
-          streamStepCache.set(stepEl, { skip: true, stepIdx, stepChildCount, nonToolEl });
+        // A reply/aggregate step may have its own button siblings (e.g. Read more).
+        const nonTool = Array.from(stepEl.querySelectorAll(NON_TOOL)).find(el =>
+          !runtime.isOwnPluginNode(el) && el.closest('[data-step-index]') === stepEl);
+        if (nonTool) {
+          streamStepCache.set(stepEl, { stepIdx, stepChildCount, nonTool });
           continue;
         }
-        headerRow = stepEl.querySelector('.group.flex.w-full.min-w-0.items-center');
-        if (!headerRow || runtime.isOwnPluginNode(headerRow)) continue;
-        const headerTestId = headerRow.getAttribute ? headerRow.getAttribute('data-testid') : '';
-        if (
-          nextIconEls.has(headerRow) ||
-          headerTestId === 'thinking-collapsible-trigger' ||
-          headerTestId === 'tool-group-collapsible' ||
-          headerTestId === 'worked-for-collapsible'
-        ) {
-          continue;
-        }
-        if (typeof headerRow.closest === 'function' && headerRow.closest('[data-step-index]') !== stepEl) continue;
+        headerRow = findStepHeader(stepEl);
+        if (!headerRow || nextIconEls.has(headerRow)) continue;
 
         const hrChildCount = headerRow.childElementCount ?? headerRow.children?.length ?? -1;
         const textPreview = (headerRow.textContent || '').trim().slice(0, 160);
@@ -310,7 +336,6 @@
           iconKind = streamStepsCore.classifyStepAction({ step: stepObj, text: textPreview });
         }
         streamStepCache.set(stepEl, {
-          skip: false,
           stepIdx,
           stepChildCount,
           headerRow,
@@ -327,8 +352,8 @@
       }
 
       if (headerRow.getAttribute('aria-expanded') === 'true') {
-        const detail = headerRow.nextElementSibling;
-        if (detail && detail.tagName === 'DIV' && !runtime.isOwnPluginNode(detail) && !nextBodyEls.has(detail) && !isReplyBody(detail)) {
+        const detail = contentPanel(nextHostSibling(headerRow));
+        if (detail && !nextBodyEls.has(detail)) {
           setElAttrIfChanged(detail, 'data-ag-cs-step-body', 'tool-detail');
           nextBodyEls.add(detail);
         }
@@ -367,13 +392,16 @@
     const lang = getLang();
     const nextBtnEls = new Set();
     const nextRowEls = new Set();
-    const wfBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
+    const expandedBodies = new Set();
+    const wfBtns = document.querySelectorAll(WORKED_BUTTON);
 
     for (const wfBtn of wfBtns) {
       if (!wfBtn || runtime.isOwnPluginNode(wfBtn)) continue;
       let summary = '';
       const segSteps = findSegmentStepsFromFiber(wfBtn);
-      if (Array.isArray(segSteps) && segSteps.length > 0) {
+      const body = wfBtn.getAttribute('aria-expanded') === 'true' ? findCollapsibleBodyForTrigger(wfBtn) : null;
+      if (body) expandedBodies.add(body);
+      if (Array.isArray(segSteps)) {
         const sig = streamStepsCore.computeSegmentSignature(segSteps);
         const cached = wfSummaryCache.get(wfBtn);
         if (cached && cached.sig === sig && cached.lang === lang) {
@@ -383,62 +411,42 @@
           summary = streamStepsCore.formatWorkedForSummary(counts, lang);
           wfSummaryCache.set(wfBtn, { sig, lang, summary });
         }
-      } else if (wfBtn.getAttribute('aria-expanded') === 'true') {
-        const body = findCollapsibleBodyForTrigger(wfBtn);
-        if (body && typeof body.querySelectorAll === 'function') {
-          const bodyChildCount = body.childElementCount ?? body.children?.length ?? -1;
-          const bodyTextLen = typeof body.textContent === 'string' ? body.textContent.length : -1;
-          const cachedDom = wfSummaryCache.get(wfBtn);
-          if (
-            cachedDom &&
-            cachedDom.mode === 'dom' &&
-            cachedDom.body === body &&
-            cachedDom.bodyChildCount === bodyChildCount &&
-            cachedDom.bodyTextLen === bodyTextLen &&
-            cachedDom.lang === lang
-          ) {
-            summary = cachedDom.summary;
-          } else {
-            const thoughts = body.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]').length;
-            let tools = 0;
-            const stepRows = body.querySelectorAll('[data-step-index]');
-            for (const row of stepRows) {
-              if (
-                row.querySelector &&
-                !row.querySelector('[data-testid="thinking-collapsible-trigger"]') &&
-                !row.querySelector('[data-testid="planner-response-text"]')
-              ) {
-                tools += 1;
-              }
+      } else if (body && typeof body.querySelectorAll === 'function') {
+        const bodyChildCount = body.childElementCount ?? body.children?.length ?? -1;
+        const bodyTextLen = typeof body.textContent === 'string' ? body.textContent.length : -1;
+        const cachedDom = wfSummaryCache.get(wfBtn);
+        if (
+          cachedDom &&
+          cachedDom.mode === 'dom' &&
+          cachedDom.body === body &&
+          cachedDom.bodyChildCount === bodyChildCount &&
+          cachedDom.bodyTextLen === bodyTextLen &&
+          cachedDom.lang === lang
+        ) {
+          summary = cachedDom.summary;
+        } else {
+          const thoughts = body.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]').length;
+          let tools = 0;
+          const stepRows = body.querySelectorAll('[data-step-index]');
+          for (const row of stepRows) {
+            if (
+              row.querySelector &&
+              !row.querySelector('[data-testid="thinking-collapsible-trigger"]') &&
+              !row.querySelector('[data-testid="planner-response-text"]')
+            ) {
+              tools += 1;
             }
-            summary = streamStepsCore.formatWorkedForSummary({ progress: 0, tools, thoughts }, lang);
-            wfSummaryCache.set(wfBtn, { mode: 'dom', body, bodyChildCount, bodyTextLen, lang, summary });
           }
+          summary = streamStepsCore.formatWorkedForSummary({ progress: 0, tools, thoughts }, lang);
+          wfSummaryCache.set(wfBtn, { mode: 'dom', body, bodyChildCount, bodyTextLen, lang, summary });
         }
       }
 
       if (!summary) continue;
 
       const parent = wfBtn.parentElement;
-      let hasPlanChip = false;
-      if (parent && parent.classList && parent.classList.contains('flex') && parent.children) {
-        for (let i = 0; i < parent.children.length; i += 1) {
-          const ch = parent.children[i];
-          if (!ch || ch === wfBtn) continue;
-          if (ch.getAttribute && ch.getAttribute('data-testid') === 'step-plan-chip') {
-            hasPlanChip = true;
-            break;
-          }
-          if (
-            !(ch.classList && ch.classList.contains('overflow-y-auto')) &&
-            typeof ch.querySelector === 'function' &&
-            ch.querySelector('[data-testid="step-plan-chip"]')
-          ) {
-            hasPlanChip = true;
-            break;
-          }
-        }
-      }
+      const hasPlanChip = parent && Array.from(parent.children).some(el =>
+        el !== wfBtn && el !== body && !runtime.isOwnPluginNode(el) && isPlanChipSlot(el));
       if (hasPlanChip && parent) {
         setElAttrIfChanged(wfBtn, 'data-ag-cs-wf-text', '');
         setElAttrIfChanged(parent, 'data-ag-cs-wf-row-summary', summary);
@@ -449,6 +457,30 @@
         nextBtnEls.add(wfBtn);
       }
     }
+
+    const nextGroupEls = new Set();
+    if (expandedBodies.size) {
+      for (const btn of document.querySelectorAll(GROUP_BUTTON)) {
+        if (runtime.isOwnPluginNode(btn)) continue;
+        let body = btn.parentElement;
+        while (body && !expandedBodies.has(body)) body = body.parentElement;
+        if (!body) continue;
+        const steps = findToolGroupSteps(btn, body);
+        if (!steps) continue;
+        const counts = streamStepsCore.summarizeToolGroupSteps(steps);
+        const summary = streamStepsCore.formatToolGroupSummary(counts, lang);
+        if (!summary) continue;
+        setElAttrIfChanged(btn, 'data-ag-cs-tool-counts', summary);
+        nextGroupEls.add(btn);
+      }
+    }
+    for (const el of taggedGroupCountEls) {
+      if (!nextGroupEls.has(el)) {
+        setElAttrIfChanged(el, 'data-ag-cs-tool-counts', '');
+        taggedGroupCountEls.delete(el);
+      }
+    }
+    for (const el of nextGroupEls) taggedGroupCountEls.add(el);
 
     for (const el of taggedWfSummaryEls) {
       if (!nextBtnEls.has(el)) {
