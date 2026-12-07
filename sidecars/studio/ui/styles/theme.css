@@ -269,6 +269,8 @@
     }
     * { box-sizing: border-box; }
     html {
+      background-color: var(--bg);
+      color: var(--fg);
       scrollbar-width: thin;
       scrollbar-color: var(--border-col) transparent;
     }
@@ -282,6 +284,11 @@
       line-height: 1.5;
       overflow-x: hidden;
       -webkit-font-smoothing: antialiased;
+    }
+    /* The host preload sets an inline body background with a light fallback. */
+    :root[data-initial-palette] body {
+      background-color: var(--bg) !important;
+      color: var(--fg) !important;
     }
     /* Mode 1: Host Native auto passthrough (zero opaque layer blocking wallpaper) */
     :root[data-sidebar-glass="host"],
@@ -420,11 +427,12 @@
     :root[data-sidebar-glass-clarity="high"] .section-chevron {
       opacity: 0.92;
     }
+    :root { --studio-comfort-gutter: 16px; }
     .studio-shell {
       width: 100%;
       max-width: 680px;
       margin: 0 auto;
-      padding: 14px 16px 28px;
+      padding: 14px var(--studio-comfort-gutter) 28px;
       min-height: 100vh;
     }
 

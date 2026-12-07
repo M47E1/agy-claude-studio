@@ -682,40 +682,43 @@ function updateConfigSetting(key, value, configPath = CONFIG_FILE) {
 
 const LOOPBACK_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1', '[::1]'];
 
-// Append missing loopback hosts to NO_PROXY / no_proxy without clobbering user entries.
+// Clients differ on which spelling wins. Publish the same ordered union to both;
+// a lone wildcard must stay a lone wildcard for Node's built-in env proxy agent.
 function ensureLoopbackNoProxy(env = process.env) {
-  for (const key of ['NO_PROXY', 'no_proxy']) {
-    const current = String(env[key] || '');
-    const have = new Set(current.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
-    const missing = LOOPBACK_NO_PROXY_ENTRIES.filter((h) => !have.has(h));
-    if (missing.length === 0) continue;
-    const base = current.replace(/[\s,]+$/, '');
-    env[key] = base ? base + ',' + missing.join(',') : missing.join(',');
+  const entries = new Map();
+  for (const raw of [env.NO_PROXY, env.no_proxy, ...LOOPBACK_NO_PROXY_ENTRIES]) {
+    for (const token of String(raw || '').split(/[,\s]+/)) {
+      if (token && !entries.has(token.toLowerCase())) entries.set(token.toLowerCase(), token);
+    }
   }
+  const all = [env.NO_PROXY, env.no_proxy].some(value => String(value || '').trim() === '*');
+  const value = all ? '*' : [...entries.values()].join(',');
+  env.NO_PROXY = env.no_proxy = value;
   return env;
 }
 
 // Long-running background processes must not pin the plugin directory as their cwd
 // (a locked cwd blocks in-place upgrades on Windows). Call from entrypoints only.
 function prepareBackgroundProcess({ stateDir = STATE_DIR, env = process.env, chdir = process.chdir.bind(process), createDir = true, fallbackDir = os.tmpdir() } = {}) {
-  let changedDir = false;
-  try {
-    const resolvedRoot = path.resolve(ROOT_DIR);
-    let targetDir = '';
-    if (stateDir && path.resolve(stateDir) !== resolvedRoot) {
-      if (createDir) fs.mkdirSync(stateDir, { recursive: true });
-      if (fs.existsSync(stateDir)) targetDir = stateDir;
-    }
-    if (!targetDir && fallbackDir && path.resolve(fallbackDir) !== resolvedRoot && fs.existsSync(fallbackDir)) {
-      targetDir = fallbackDir;
-    }
-    if (targetDir) {
-      chdir(targetDir);
-      changedDir = true;
-    }
-  } catch {}
   ensureLoopbackNoProxy(env);
-  return { changedDir };
+  const outsideInstall = (dir) => {
+    const rel = path.relative(ROOT_DIR, dir);
+    return path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep);
+  };
+  for (const [dir, create] of [[stateDir, createDir], [fallbackDir, false]]) {
+    if (!dir) continue;
+    try {
+      const target = path.resolve(dir);
+      if (!outsideInstall(target)) continue;
+      if (create) fs.mkdirSync(target, { recursive: true });
+      if (!outsideInstall(fs.realpathSync.native(target))) continue;
+      chdir(target);
+      return { changedDir: true };
+    } catch {
+      // Missing/read-only state dir or denied chdir: try the independent temp dir.
+    }
+  }
+  return { changedDir: false };
 }
 
 function resolvePortCandidates() {

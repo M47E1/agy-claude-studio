@@ -30,6 +30,9 @@
   const THOUGHT_AUTO_FAIL_COOLDOWN_MS = 15000;
   const thoughtAutoQueue = [];
   const thoughtStabilityMap = new WeakMap(); // parentEl -> { sig: string, changedAt: number }
+  // React can keep a body (or header) while recycling it for the assistant's reply.
+  const mountedThoughtBoxes = new Map(); // source root -> plugin-owned sibling
+  const mountedThoughtBars = new Set();
   let thoughtSourceCache = new WeakMap();
   let thoughtSourceObserver = null;
   const THOUGHT_BLOCK_TAGS = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE']);
@@ -126,44 +129,12 @@
     return null;
   }
 
-  function syncThoughtScrollClamp(parentEl, shouldUnclamp) {
-    if (!parentEl) return;
-    const scrollWrap = parentEl.querySelector(':scope > .overflow-y-auto');
-    if (scrollWrap) {
-      if (shouldUnclamp) {
-        if (scrollWrap.getAttribute('data-ag-cs-thought-scroll') !== 'full') {
-          scrollWrap.setAttribute('data-ag-cs-thought-scroll', 'full');
-        }
-      } else if (scrollWrap.hasAttribute('data-ag-cs-thought-scroll')) {
-        scrollWrap.removeAttribute('data-ag-cs-thought-scroll');
-      }
-    }
-  }
-
-  function syncToolGroupThoughtScrollClamps(triggers) {
-    const activeToolGroups = new Set();
-    const shouldEnable = isThoughtAutoExpandEnabled() || isThoughtTranslateEnabled();
-    if (shouldEnable && triggers) {
-      for (const triggerBtn of triggers) {
-        if (!triggerBtn || !triggerBtn.isConnected || runtime.isOwnPluginNode(triggerBtn)) continue;
-        if (triggerBtn.getAttribute('aria-expanded') !== 'true') continue;
-        if (isThinkingInProgress(triggerBtn)) continue;
-        const tgScroll = findAncestorToolGroupScroll(triggerBtn.parentElement);
-        if (tgScroll) activeToolGroups.add(tgScroll);
-      }
-    }
-    for (const tgScroll of activeToolGroups) {
-      if (tgScroll.getAttribute('data-ag-cs-thought-scroll') !== 'full') {
-        tgScroll.setAttribute('data-ag-cs-thought-scroll', 'full');
-      }
+  function syncThoughtScrollClamps(active) {
+    for (const el of active) {
+      if (el.getAttribute('data-ag-cs-thought-scroll') !== 'full') el.setAttribute('data-ag-cs-thought-scroll', 'full');
     }
     document.querySelectorAll('[data-ag-cs-thought-scroll="full"]').forEach((el) => {
-      const prev = el.previousElementSibling;
-      if (prev && prev.tagName === 'BUTTON' && prev.getAttribute('data-testid') === 'tool-group-collapsible') {
-        if (!activeToolGroups.has(el)) {
-          el.removeAttribute('data-ag-cs-thought-scroll');
-        }
-      }
+      if (!active.has(el)) el.removeAttribute('data-ag-cs-thought-scroll');
     });
   }
 
@@ -184,7 +155,6 @@
       if (!triggerBtn || !triggerBtn.isConnected || runtime.isOwnPluginNode(triggerBtn)) continue;
       const expanded = triggerBtn.getAttribute('aria-expanded') === 'true';
       const thinking = isThinkingInProgress(triggerBtn);
-      syncThoughtScrollClamp(triggerBtn.parentElement, expanded && !thinking);
       const st = thoughtExpandState.get(triggerBtn) || { attempts: 0, lastAt: 0, wasThinking: false };
       if (thinking) {
         st.wasThinking = true;
@@ -472,11 +442,13 @@
     return now - prev.changedAt;
   }
 
-  function findThoughtMarkdownRoot(parentEl) {
-    if (!parentEl) return null;
-    const roots = parentEl.querySelectorAll('div[data-markdown-root]');
+  function findThoughtMarkdownRoot(triggerBtn, body = runtime.findCollapsibleBodyForTrigger(triggerBtn)) {
+    if (!body || triggerBtn?.getAttribute('data-testid') !== 'thinking-collapsible-trigger' ||
+        body.closest?.('[data-testid="planner-response-text"], .planner-response-text')) return null;
+    if (body.matches?.('div[data-markdown-root]')) return body;
+    const roots = body.querySelectorAll('div[data-markdown-root]');
     for (const r of roots) {
-      if (!r.closest('.' + THOUGHT_TR_BOX_CLS)) return r;
+      if (!r.closest('.' + THOUGHT_TR_BOX_CLS + ', [data-testid="planner-response-text"], .planner-response-text')) return r;
     }
     return null;
   }
@@ -718,17 +690,17 @@
     }, 1800);
   }
 
-  function waitForThoughtMarkdownRoot(parentEl, maxMs = 500) {
+  function waitForThoughtMarkdownRoot(triggerBtn, maxMs = 500) {
     return new Promise((resolve) => {
-      const existing = findThoughtMarkdownRoot(parentEl);
+      const existing = findThoughtMarkdownRoot(triggerBtn);
       if (existing) {
         resolve(existing);
         return;
       }
       const start = Date.now();
       const iv = setInterval(() => {
-        const found = findThoughtMarkdownRoot(parentEl);
-        if (found || Date.now() - start >= maxMs || runtime.destroyed || !parentEl.isConnected) {
+        const found = findThoughtMarkdownRoot(triggerBtn);
+        if (found || Date.now() - start >= maxMs || runtime.destroyed || !triggerBtn.isConnected) {
           clearInterval(iv);
           resolve(found || null);
         }
@@ -822,12 +794,28 @@
     meta.hidden = false;
   }
 
+  function releaseThoughtBox(root) {
+    mountedThoughtBoxes.get(root)?.remove();
+    mountedThoughtBoxes.delete(root);
+    root.classList.remove(THOUGHT_TR_ORIG_HIDDEN_CLS);
+  }
+
+  function getMountedThoughtBox(root) {
+    const box = mountedThoughtBoxes.get(root);
+    if (box && box.parentElement !== root.parentElement) {
+      releaseThoughtBox(root);
+      return null;
+    }
+    return box;
+  }
+
   function mountOrUpdateThoughtBox(parentEl, mdRoot, btn, cacheKey, entry, uiState) {
     if (!mdRoot || !mdRoot.parentElement || runtime.destroyed || !isThoughtTranslateEnabled()) return null;
-    let box = mdRoot.parentElement.querySelector(':scope > .' + THOUGHT_TR_BOX_CLS);
+    let box = getMountedThoughtBox(mdRoot);
     if (!box) {
       box = document.createElement('div');
       box.className = THOUGHT_TR_BOX_CLS;
+      mountedThoughtBoxes.set(mdRoot, box);
       box.setAttribute('data-ag-cs-i18n-ignore', '1');
       box.setAttribute('data-ag-no-i18n', '1');
       if (mdRoot.nextSibling) {
@@ -902,12 +890,12 @@
       return;
     }
 
-    let mdRoot = findThoughtMarkdownRoot(parentEl);
+    let mdRoot = findThoughtMarkdownRoot(triggerBtn);
     const expanded = triggerBtn.getAttribute('aria-expanded') === 'true';
 
     // If already translated and visible, clicking the top-right button toggles hide/show (unless force=true)
     if (!force && expanded && mdRoot) {
-      const existingBox = mdRoot.parentElement?.querySelector(':scope > .' + THOUGHT_TR_BOX_CLS);
+      const existingBox = getMountedThoughtBox(mdRoot);
       if (existingBox) {
         const cKey = existingBox.getAttribute('data-ag-cs-cache-key') || '';
         const st = thoughtTranslateUiState.get(cKey) || { translated: true, visible: true, bilingual: false };
@@ -930,8 +918,8 @@
     }
 
     if (!expanded || !mdRoot) {
-      clickThoughtTriggerProgrammatically(triggerBtn);
-      mdRoot = await waitForThoughtMarkdownRoot(parentEl, 500);
+      if (!expanded) clickThoughtTriggerProgrammatically(triggerBtn);
+      mdRoot = await waitForThoughtMarkdownRoot(triggerBtn, 500);
       if (!isThoughtTranslateGenValid(myGen)) return;
       if (!mdRoot || !parentEl.isConnected) {
         flashThoughtBtnTip(btn, s.emptyTip, 'idle');
@@ -1008,7 +996,7 @@
         scheduleSync();
         return;
       }
-      const liveMdRoot = findThoughtMarkdownRoot(parentEl);
+      const liveMdRoot = findThoughtMarkdownRoot(triggerBtn);
       if (!liveMdRoot) {
         if (btn.isConnected) setThoughtBtnVisual(btn, 'idle');
         return;
@@ -1099,7 +1087,7 @@
         }
         continue;
       }
-      const mdRoot = findThoughtMarkdownRoot(item.parentEl);
+      const mdRoot = findThoughtMarkdownRoot(trig);
       if (!mdRoot) {
         scheduleThoughtStabilityTimer(260);
         continue;
@@ -1107,7 +1095,7 @@
       const { text: liveSrc, hash: liveHash } = getThoughtSourceSnapshot(mdRoot);
       if (!liveSrc) continue;
       const liveKey = `${getLang()}::${liveHash}`;
-      const existingBox = mdRoot.parentElement?.querySelector(':scope > .' + THOUGHT_TR_BOX_CLS);
+      const existingBox = getMountedThoughtBox(mdRoot);
       if (existingBox && existingBox.getAttribute('data-ag-cs-cache-key') === liveKey) continue;
       const stableFor = trackThoughtStability(item.parentEl, trig, liveKey);
       if (stableFor < THOUGHT_AUTO_STABLE_MS) {
@@ -1176,7 +1164,8 @@
     thoughtTranslateMounted = true;
     const triggers = document.querySelectorAll(THOUGHT_TR_TRIGGER_SEL);
     syncThoughtAutoExpand(triggers);
-    syncToolGroupThoughtScrollClamps(triggers);
+    const activeScrollClamps = new Set();
+    const liveRoots = new Set(), liveBars = new Set();
     hydrateThoughtTranslateCache();
     const lang = getLang();
     const autoEnabled = isThoughtTranslateEnabled() && runtime.cfg.thoughtAutoTranslate === true;
@@ -1193,7 +1182,12 @@
       let { bar, meta, btn } = getThoughtBarElements(parentEl);
       const thinking = isThinkingInProgress(triggerBtn);
       const expanded = triggerBtn.getAttribute('aria-expanded') === 'true';
-      syncThoughtScrollClamp(parentEl, expanded && !thinking);
+      const body = runtime.findCollapsibleBodyForTrigger(triggerBtn);
+      if (expanded && !thinking) {
+        if (body?.classList.contains('overflow-y-auto')) activeScrollClamps.add(body);
+        const group = findAncestorToolGroupScroll(parentEl);
+        if (group) activeScrollClamps.add(group);
+      }
       if (!bar || !btn) {
         if (btn && !bar) btn.remove();
         bar = document.createElement('div');
@@ -1215,14 +1209,17 @@
         });
         bar.append(meta, btn);
         parentEl.appendChild(bar);
+        mountedThoughtBars.add(bar);
         setThoughtBtnVisual(btn, 'idle');
       }
+      liveBars.add(bar);
       btn.classList.toggle('is-thinking', thinking);
 
       // Auto-restore cached translation or enqueue auto-translate when expanded & finished
-      const mdRoot = findThoughtMarkdownRoot(parentEl);
+      const mdRoot = findThoughtMarkdownRoot(triggerBtn, body);
+      if (mdRoot && !thinking) liveRoots.add(mdRoot);
       if (mdRoot && !btn._agCsTipTimer) {
-        const existingBox = mdRoot.parentElement?.querySelector(':scope > .' + THOUGHT_TR_BOX_CLS);
+        const existingBox = getMountedThoughtBox(mdRoot);
         const snapshot = !thinking ? getThoughtSourceSnapshot(mdRoot) : null;
         const src = snapshot ? snapshot.text : '';
         const cacheKey = src ? `${lang}::${snapshot.hash}` : '';
@@ -1236,17 +1233,16 @@
           setThoughtBtnVisual(btn, existingBox && !existingBox.classList.contains('is-hidden') ? 'active' : 'idle');
         }
         const staleBox = Boolean(
-          existingBox && cacheKey && existingBox.getAttribute('data-ag-cs-cache-key') !== cacheKey
+          existingBox && existingBox.getAttribute('data-ag-cs-cache-key') !== cacheKey
         );
 
         if (staleBox) {
           // New streaming paragraphs arrived after earlier translation: reveal full original & invalidate stale box.
           const wasVisible = !existingBox.classList.contains('is-hidden');
-          existingBox.remove();
-          mdRoot.classList.remove(THOUGHT_TR_ORIG_HIDDEN_CLS);
+          releaseThoughtBox(mdRoot);
           clearThoughtHeaderMeta(parentEl);
           setThoughtBtnVisual(btn, 'idle');
-          if (autoEnabled && wasVisible && triggerBtn.getAttribute('aria-expanded') === 'true') {
+          if (cacheKey && autoEnabled && wasVisible && triggerBtn.getAttribute('aria-expanded') === 'true') {
             const stableFor = trackThoughtStability(parentEl, triggerBtn, cacheKey);
             if (stableFor >= THOUGHT_AUTO_STABLE_MS) {
               scheduleThoughtAutoTranslate(parentEl, btn, cacheKey);
@@ -1292,6 +1288,14 @@
         setThoughtBtnVisual(btn, 'idle');
       }
     }
+    for (const root of mountedThoughtBoxes.keys()) if (!liveRoots.has(root)) releaseThoughtBox(root);
+    for (const bar of mountedThoughtBars) {
+      if (!liveBars.has(bar)) {
+        bar.remove();
+        mountedThoughtBars.delete(bar);
+      }
+    }
+    syncThoughtScrollClamps(activeScrollClamps);
     if (minStabilityWaitMs > 0) {
       scheduleThoughtStabilityTimer(minStabilityWaitMs);
     }
@@ -1301,6 +1305,9 @@
     thoughtSourceObserver?.disconnect();
     thoughtSourceObserver = null;
     thoughtSourceCache = new WeakMap();
+    for (const root of mountedThoughtBoxes.keys()) releaseThoughtBox(root);
+    for (const bar of mountedThoughtBars) bar.remove();
+    mountedThoughtBars.clear();
     thoughtTranslateMounted = false;
     thoughtTranslateGen += 1;
     if (thoughtPersistTimer) {

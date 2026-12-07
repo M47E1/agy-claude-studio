@@ -17,7 +17,9 @@ function fixture() {
     pinRightPane: 'off', toolbarPluginPin: false, language: 'en' };
   const schedule = [], opens = [];
   const r = { cfg, getLang: () => cfg.language, normalizeCascadeId: s => s || '',
+    foregroundConversationId: () => '',
     scheduleSync: () => schedule.push(1), findVisibleConversationView: () => null };
+  vm.runInContext(read('sidecar-core.js'), ctx);
   for (const name of ['runtime/dock.js', 'runtime/left-sidebar.js', 'runtime/chat-actions.js']) {
     sandbox.module = { exports: {} };
     vm.runInContext(read(name), ctx);

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { execFileSync } from 'node:child_process';
 import cdp from '../src/cdp.js';
 import i18nLocales from '../src/i18n-locales.js';
 import mcpHost from '../plugin/mcp-host.js';
@@ -1227,4 +1228,117 @@ test('the rendered thought mode description includes the native Detailed setting
     assert.match(texts[lang].items.thoughtTranslate[1], expected);
   }
   assert.match(readSettingsScript('settings-form.js'), /segDesc\.textContent = [^;]*descText/);
+});
+
+test('Studio reset confirmation is cancelable, single-flight, and clears only its own preferences after a successful POST', async () => {
+  const html = readStudioHtml();
+  const ids = new Map();
+  let focused;
+  for (const match of html.matchAll(/<[^<>]+\bid="([^"]+)"[^<>]*>/g)) {
+    const id = match[1];
+    ids.set(id, {
+      hidden: /\bhidden\b/.test(match[0]), listeners: {},
+      classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => [],
+      focus() { focused = id; },
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+    });
+  }
+  const fire = (id, type = 'click', event = {}) => ids.get(id).listeners[type](event);
+  const names = ['agCsStudioActiveTab', 'agCsStudioCollapsedGroups', 'agCsStudioCollapseDefaultV2', 'agCsStudioCollapseAccordionV3'];
+  const external = [['other.app', 'one'], ['agCsStudioUnrelatedSecret', 'two']];
+  const storage = new Map([...external, ...names.map((key, i) => [key, ['settings', '["updates","scripts"]', '1', '1'][i]])]);
+  const calls = [];
+  let respond;
+  const notices = [];
+  const ctx = vm.createContext({
+    document: { getElementById: (id) => ids.get(id) },
+    window: {
+      addEventListener() {},
+      sidecar: { fetch(url, { method }) {
+        calls.push({ url, method });
+        return new Promise((resolve) => { respond = (ok, result) => resolve({ ok, json: async () => result }); });
+      } },
+      localStorage: {
+        getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value),
+        removeItem: (key) => storage.delete(key),
+      },
+    },
+    syncHostThemeAttr() {}, refreshChatData() {}, renderStaticChrome() {}, renderForm() {},
+    showToast(msg, kind) { notices.push(kind); },
+  });
+  // Run the real event bindings and storage logic, not a separate model of the flow.
+  vm.runInContext(['localization.js', 'settings-state.js', 'tabs.js'].map(readSettingsScript).join('\n'), ctx);
+  vm.runInContext('renderSettingsRail = () => {};', ctx);
+  vm.runInContext(readSettingsScript('actions.js'), ctx);
+  const before = [...storage];
+
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  await fire('btn-reset-confirm'); // even a synthetic click on a hidden button cannot submit.
+  fire('btn-reset');
+  assert.equal(ids.get('reset-prompt').hidden, false);
+  assert.equal(focused, 'btn-reset-cancel');
+  fire('btn-reset-cancel');
+  assert.equal(focused, 'btn-reset');
+  fire('btn-reset');
+  fire('reset-prompt', 'keydown', { key: 'Escape' });
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...storage], before);
+
+  fire('btn-reset');
+  for (const [ok, result] of [[false, { ok: true }], [true, { ok: false }]]) {
+    const pending = fire('btn-reset-confirm');
+    respond(ok, result);
+    await pending;
+    assert.deepEqual([...storage], before);
+    assert.equal(notices.at(-1), 'err');
+    assert.equal(ids.get('btn-reset-confirm').disabled, false, 'can retry after a failed reset');
+  }
+  const pending = fire('btn-reset-confirm');
+  assert.equal(ids.get('btn-reset-confirm').disabled, true);
+  await fire('btn-reset-confirm');
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => ({ url: '/api/reset', method: 'POST' })));
+  assert.deepEqual([...storage], before, 'keep preferences until the write is acknowledged');
+  respond(true, { ok: true, config: { language: 'zh-CN' } });
+  await pending;
+  assert.deepEqual([...storage], external);
+  assert.equal(vm.runInContext("activeTab === 'chat' && !collapsedGroups.has('scripts') && ALL_SETTINGS_GROUP_IDS.every(id => collapsedGroups.has(id) === (id !== 'updates'))", ctx), true);
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  assert.equal(focused, 'tab-btn-chat');
+  assert.equal(notices.at(-1), 'ok');
+});
+
+test('Studio reset route writes exact defaults without touching script, operation, credential or host files', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'studio-reset-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.json');
+  const protectedFiles = {
+    'notify.json': '{"enabled":true,"token":"test-notification-secret"}',
+    'ai-translate.json': '{"apiKey":"test-translation-secret"}',
+    'ops-state.json': '{"history":[1]}',
+    'scripts.json': '{"scripts":[{"id":"alpha"}]}',
+    'custom/alpha.js': '// user-authored script fixture\n',
+    'host.json': '{"plugins":{"agy-claude-studio":{"enabled":false}}}',
+  };
+  fs.mkdirSync(path.join(dir, 'custom'));
+  for (const [name, value] of Object.entries(protectedFiles)) fs.writeFileSync(path.join(dir, name), value);
+  fs.writeFileSync(config, JSON.stringify({ language: 'en', receivePrerelease: true, compactCustomText: 'custom setting' }));
+
+  // Configuration paths are captured on import. Use a child with fully isolated paths
+  // and a disabled fixture host so reinjection cannot reach the desktop.
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { registerStudioApis } from './sidecars/studio/main.mjs';
+    const routes = new Map();
+    registerStudioApis({api(path, fn, method) { if (method === 'POST') routes.set(path, fn); }});
+    console.log(JSON.stringify(await routes.get('/api/reset')({})));
+  `], {
+    cwd: ROOT_DIR, encoding: 'utf8',
+    env: { ...process.env, AGY_CLAUDE_STUDIO_PLUGIN_DATA: dir, AGY_CLAUDE_STUDIO_STATE_DIR: dir,
+      AGY_CLAUDE_STUDIO_CONFIG: config, AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG: path.join(dir, 'host.json') },
+  });
+  assert.deepEqual(JSON.parse(output), { ok: true, config: cdp.DEFAULT_CONFIG });
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), cdp.DEFAULT_CONFIG);
+  for (const [name, value] of Object.entries(protectedFiles)) {
+    assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), value, name);
+  }
 });

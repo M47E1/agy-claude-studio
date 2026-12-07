@@ -1,3 +1,5 @@
+import lifecycle from '../../../src/lifecycle.js';
+
 const INDEX_TTL_MS = 3000;
 const DETAIL_TTL_MS = 30_000;
 
@@ -35,9 +37,10 @@ function createHostReadCache(limit) {
     if (cache.size > limit) cache.delete(cache.keys().next().value);
     entry.pending = Promise.resolve().then(() => load(old?.value)).then((result) => {
       if (cache.get(key) === entry) {
-        if (ttlMs > 0 && usable(result)) {
+        const resultTtlMs = typeof ttlMs === 'function' ? ttlMs(result) : ttlMs;
+        if (resultTtlMs > 0 && usable(result)) {
           entry.value = result;
-          entry.expiresAt = Date.now() + ttlMs;
+          entry.expiresAt = Date.now() + resultTtlMs;
           entry.pending = null;
         } else {
           cache.delete(key);
@@ -85,7 +88,12 @@ async function callHost(service, method, body, {
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
-      const res = await fetchFn(`http://${addr}/${service}/${method}`, {
+      const origin = lifecycle.resolveLsOrigin(addr);
+      if (!origin) return { ok: false, reason: 'invalid_ls_address' };
+      // Never forward this host's CSRF token to a redirected endpoint. Use normal
+      // TLS verification for authenticated RPCs, including HTTPS on localhost.
+      const res = await fetchFn(`${origin}/${service}/${method}`, {
+        redirect: 'error',
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -175,6 +175,33 @@ test('zero-build bundle manifests contain distinct files and CSS avoids broad se
   assert.doesNotMatch(css, /(?:^|[\s{},>+~])\*\s*(?:,[^{]*)?\{[^{}]*\bscrollbar-width\s*:/im);
 });
 
+test('renderer styles leave assistant Markdown lists and prose in host flow', () => {
+  // Check flat declaration blocks in each shipped module (including nested @media).
+  // These are source guardrails, not a substitute for measuring a live host list.
+  const prose = /\[data-testid\s*=\s*["'](?:planner-response-text|agent-response)["']\]|\.(?:prose|markdown-body|select-text)(?![\w-])/i;
+  const list = /(?:^|[\s>+~(,])(?:ol|ul|li)(?![\w-])|::marker\b/i;
+  const changesFlow = /(?:^|;)\s*(?:content-visibility|contain(?:-intrinsic-size)?|will-change|transform|translate|rotate|scale|(?:-webkit-)?backdrop-filter|position|display|line-height|counter-(?:reset|set|increment)|list-style(?:-\w+)?)\s*:/i;
+  function violations(css) {
+    const found = [];
+    for (const [, selectors, declarations] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!changesFlow.test(declarations)) continue;
+      for (const selector of selectors.split(',')) {
+        // Script-output lists are rendered by Studio, not host Markdown.
+        if (selector.includes('.ag-cs-script-md-list')) continue;
+        if (prose.test(selector) || list.test(selector)) found.push(selector.trim());
+      }
+    }
+    return found;
+  }
+
+  for (const part of cdp.STYLE_PARTS) {
+    assert.deepEqual(violations(read('src/' + part)), [], part);
+  }
+  assert.equal(violations('@media (min-width:1px) { [data-testid="agent-response"] .select-text {contain: paint} }').length, 1);
+  assert.equal(violations('.ag-cs-script-md-list li, li > p {display: inline}').length, 1);
+  assert.equal(violations('ol::marker {color: red}').length, 0);
+});
+
 test('docs/ARCHITECTURE.md maps all modular files and contains no stale repository paths', () => {
   const archPath = path.join(root, 'docs', 'ARCHITECTURE.md');
   assert.ok(fs.existsSync(archPath), 'docs/ARCHITECTURE.md must exist');

@@ -1650,3 +1650,35 @@ test('collector-facing lookup excludes nested controls in protected roots and fa
     tr.destroy();
   } finally { globalThis.NodeFilter = old; }
 });
+
+test('inserted i18n leaves skip descendant walks, layout and equivalent writes; host edits still translate and revert', () => {
+  const { doc, body, makeEl, makeText, NodeFilter, emitMutation } = createMiniDom();
+  const prev = globalThis.NodeFilter;
+  globalThis.NodeFilter = NodeFilter;
+  const tr = i18nCore.createDomTranslator(lang => i18nLocales.resolveLocaleBundle(lang));
+  try {
+    tr.setLanguage('zh-CN', doc);
+    const leaf = makeEl('button');
+    const text = makeText('Settings');
+    let value = text.nodeValue, writes = 0;
+    Object.defineProperty(text, 'nodeValue', { get: () => value, set(v) { writes++; value = v; } });
+    Object.defineProperty(leaf, 'innerText', { get() { throw new Error('layout read'); } });
+    leaf.append(text); body.append(leaf);
+    const walker = doc.createTreeWalker;
+    doc.createTreeWalker = (root, ...args) => {
+      assert.notEqual(root, leaf, 'single text child needs no descendant walker');
+      return walker.call(doc, root, ...args);
+    };
+    const added = [{ type: 'childList', target: body, addedNodes: [leaf] }];
+    emitMutation(added);
+    assert.notEqual(value, 'Settings');
+    emitMutation(added);
+    emitMutation([{ type: 'characterData', target: text }]);
+    assert.equal(writes, 1, 'observer feedback did not rewrite the translated leaf');
+    value = 'Upgrade for access';
+    emitMutation([{ type: 'characterData', target: text }]);
+    assert.equal(value, '升级以解锁使用');
+    tr.destroy();
+    assert.equal(value, 'Upgrade for access');
+  } finally { globalThis.NodeFilter = prev; }
+});

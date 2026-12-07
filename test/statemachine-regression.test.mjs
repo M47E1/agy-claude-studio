@@ -237,6 +237,8 @@ function createSimulatedRuntimeEnv({
         const idx = this.parentElement.children.indexOf(this);
         return idx >= 0 && idx + 1 < this.parentElement.children.length ? this.parentElement.children[idx + 1] : null;
       },
+      get nextElementSibling() { return this.nextSibling; },
+      matches(selector) { return matchesSelector(this, selector); },
       get previousElementSibling() {
         if (!this.parentElement) return null;
         const idx = this.parentElement.children.indexOf(this);
@@ -711,6 +713,120 @@ function buildTypeBConversation(env, {
 
   return { view, stepRows, card, closeBtn, bodyEl, actionRow, inputBox, composerCard, editor, sendBtn, voiceBtn };
 }
+
+test('a thought trigger never adopts adjacent reply lists as a step body or translation source', async () => {
+  const requests = [];
+  const env = createSimulatedRuntimeEnv({
+    extraConfig: { thoughtTranslate: true, thoughtAutoTranslate: false, stepTimelineStyle: 'card' },
+    bindingImpl: (raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.action === 'translateText') requests.push(msg.text);
+    },
+  });
+  const thought = buildThoughtBlock(env);
+  // Thought Markdown can have the same typography as final replies; the dedicated
+  // scroll panel following its trigger, not the CSS classes alone, identifies it.
+  thought.mdRoot.classList.add('select-text', 'md-divider-spacing');
+  const response = env.makeEl('div', { attrs: { 'data-testid': 'agent-response' } });
+  env.body.appendChild(response);
+  response.appendChild(thought.wrap); // A dedicated thought card can still live inside a message.
+  const directThought = buildThoughtBlock(env);
+  directThought.scrollWrap.appendChild(directThought.p);
+  directThought.mdRoot.remove();
+  directThought.scrollWrap.setAttribute('data-markdown-root', '1');
+  directThought.scrollWrap.classList.add('select-text', 'md-divider-spacing');
+  response.appendChild(directThought.wrap); // Typography can also be on the scroll node itself.
+  const makeReply = (kind) => {
+    const outer = env.makeEl('div', { className: kind === 'wrapped' ? 'flex' : '', attrs: { 'data-testid': 'agent-response' } });
+    const trigger = env.makeEl('button', {
+      text: 'Thought for 4s', attrs: { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' },
+    });
+    const md = env.makeEl('div', {
+      className: 'select-text md-divider-spacing', attrs: { 'data-markdown-root': '1' },
+    });
+    const ol = env.makeEl('ol');
+    ol.appendChild(env.makeEl('li', { text: 'This list belongs to the final reply.' }));
+    md.appendChild(ol);
+    if (!kind.startsWith('unmarked')) md.setAttribute('data-testid', 'planner-response-text');
+    const candidate = kind === 'direct' ? md : env.makeEl('div', { className: ['scrollable', 'unmarked-scroll'].includes(kind) ? 'overflow-y-auto' : '' });
+    if (candidate !== md) candidate.appendChild(md);
+    outer.append(trigger, candidate);
+    const otherScrollPane = env.makeEl('div', { className: 'overflow-y-auto' });
+    env.body.append(outer, otherScrollPane);
+    return { candidate, md, trigger, outer, otherScrollPane };
+  };
+  const replies = ['direct', 'wrapped', 'scrollable', 'unmarked', 'unmarked-scroll'].map(makeReply);
+  try {
+    env.inject();
+    for (const { candidate, md, trigger, outer, otherScrollPane } of replies) {
+      assert.equal(otherScrollPane.getAttribute('data-ag-cs-step-body'), null);
+      assert.equal(candidate.getAttribute('data-ag-cs-step-body'), null);
+      assert.equal(candidate.getAttribute('data-ag-cs-thought-scroll'), null);
+      outer.querySelector('.ag-cs-thought-tr-btn').click();
+      env.advanceMs(550);
+      await flushMicrotasks();
+      assert.equal(trigger.clicks, 0, 'waiting for the thought body must not collapse an expanded trigger');
+      assert.equal(md.classList.contains('ag-cs-thought-orig-hidden'), false);
+    }
+    assert.deepEqual(requests, []);
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
+    thought.wrap.querySelector('.ag-cs-thought-tr-btn').click();
+    await flushMicrotasks();
+    assert.deepEqual(requests, [thought.p.textContent]);
+    // Recycle the mounted node for a reply while the translation is in flight.
+    thought.mdRoot.setAttribute('data-testid', 'planner-response-text');
+    env.triggerSync();
+    env.advanceMs(50);
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), null);
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), null);
+  } finally {
+    env.remove();
+  }
+});
+
+test('recycling a translated thought restores its original Markdown and drops obsolete controls', async () => {
+  for (const change of ['reply', 'lost-trigger', 'changed-trigger']) {
+    const env = createThoughtBridgeEnv({ language: 'en' });
+    const { mdRoot, triggerBtn } = buildThoughtBlock(env);
+    try {
+      env.inject();
+      env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+      env.reply(0, { ok: true, translatedText: 'Old translation' });
+      await flushMicrotasks();
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), true);
+      if (change === 'reply') mdRoot.setAttribute('data-testid', 'planner-response-text');
+      if (change === 'lost-trigger') triggerBtn.remove();
+      if (change === 'changed-trigger') triggerBtn.setAttribute('data-testid', 'other-action');
+      env.triggerSync(); env.advanceMs(50);
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false, change);
+      assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null, change);
+      if (change !== 'reply') assert.equal(env.doc.querySelector('.ag-cs-thought-tr-bar'), null, change);
+      assert.equal(env.requests.length, 1);
+    } finally { env.remove(); }
+  }
+});
+
+test('a cached tool header stops tagging its detail when the host recycles it for a reply', () => {
+  const env = createSimulatedRuntimeEnv({ extraConfig: { stepTimelineStyle: 'guide' } });
+  const row = env.makeEl('div', { attrs: { 'data-step-index': '1' } });
+  const header = env.makeEl('div', { className: 'group flex w-full min-w-0 items-center', text: 'Ran npm test', attrs: { 'aria-expanded': 'true' } });
+  const detail = env.makeEl('div', { text: 'Done.' });
+  row.append(header, detail);
+  env.body.appendChild(row);
+  try {
+    env.inject();
+    assert.equal(detail.getAttribute('data-ag-cs-step-body'), 'tool-detail');
+    detail.setAttribute('data-testid', 'planner-response-text');
+    env.triggerSync();
+    env.advanceMs(50);
+    assert.equal(detail.getAttribute('data-ag-cs-step-body'), null);
+  } finally {
+    env.remove();
+  }
+});
 
 // ── B1: Thought Translation Cancellation, Gen Guard & Cache Consistency ─────
 

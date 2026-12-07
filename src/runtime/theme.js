@@ -374,13 +374,14 @@
   }
 
   function refreshOpenUiForLanguage() {
-    const inHero = Boolean(document.querySelector('.agy-home [data-testid="home-greeting"]'));
-    runtime.syncGreeting(inHero);
-    if (inHero && runtime.cfg.homeLayout === 'studio') runtime.renderHomePanel(true);
+    const home = runtime.findHomeRoot();
+    const greeting = runtime.findHomeGreeting(home);
+    runtime.syncGreeting(Boolean(greeting), greeting);
+    if (greeting && runtime.cfg.homeLayout === 'studio') runtime.renderHomePanel(true);
     runtime.refreshOpenEffortPopover();
     refreshOpenContextPopover();
     runtime.refreshOpenPeriodicSelector();
-    runtime.syncComposers();
+    runtime.syncComposers(home);
     runtime.syncWorkedForSummaries();
     runtime.syncForkedSidebarRows();
     runtime.syncPluginDetailTranslateButton();

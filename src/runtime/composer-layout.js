@@ -13,7 +13,8 @@
     hasAnySurroundHudEnabled, syncSurroundHud, closeEffortPopover, getModelFiberProps,
     stripEffortBadgeSuffix, findModelEffortBadgeSpan, isModelButtonLocked, syncPeriodicTrigger,
     syncOrchestratorSwitch, syncSmoothCaret, syncCrabClearance, cleanupUsageMonitorFooterSplit,
-    syncPinRightPane,
+    syncPinRightPane, setAttrIfChanged, removeAttrIfPresent,
+    findHomeRoot, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
   } = runtime;
 
   function commitComposerHud(card, footer, data, { isPrimary = false, turnBadgeData = undefined } = {}) {
@@ -34,9 +35,7 @@
   function isCardStillInCascade(card, expectedCascadeId) {
     if (!card || !card.isConnected) return false;
     if (!expectedCascadeId) return true;
-    if (card.closest && card.closest('.agy-home') && !card.closest('[data-testid="conversation-view"]')) {
-      return false;
-    }
+    if (isHostViewHidden(card) || isHomeComposer(card)) return false;
     const liveInputBox = card.closest ? card.closest('[data-testid="agent-input-box"]') : null;
     const currentCascadeId = resolveCascadeId(liveInputBox);
     if (!currentCascadeId) return false;
@@ -272,22 +271,14 @@
     }
   }
 
-  function syncComposers() {
+  function syncComposers(home = findHomeRoot()) {
     if (runtime.cfg.compactEnhance === false && runtime.compactGuideHintsMounted) teardownCompactGuideHints();
     const cards = Array.from(document.querySelectorAll('[data-testid="agent-input-box"] .surface-composer-card'));
     const lang = getLang();
     const ui = uiText(lang);
     syncNativeContext(ui);
 
-    // Pick primary card (home card or main conversation card, skipping subagent side panel if main exists)
-    let primaryCard = null;
-    for (const c of cards) {
-      if (!c.closest('[data-testid="subagent-tab-conversation"]')) {
-        primaryCard = c;
-        break;
-      }
-    }
-    if (!primaryCard && cards.length > 0) primaryCard = cards[0];
+    const primaryCard = pickPrimaryComposer(cards, home);
 
     currentPrimaryCard = primaryCard;
     let activeInfoForCrab = null;
@@ -308,7 +299,7 @@
             p.setAttribute('data-ag-cs-placeholder', text);
           }
         } else {
-          p.removeAttribute('data-ag-cs-placeholder');
+          removeAttrIfPresent(p, 'data-ag-cs-placeholder');
         }
       }
 
@@ -426,10 +417,11 @@
       }
 
       // 3. Inline stats, remaining-usage ring, turn badges & surround HUD (both new conversations & active chats)
-      const footer = card.querySelector('.agy-composer-footer');
+      const isHomeCard = isHomeComposer(card, home);
+      const footer = card.querySelector('.agy-composer-footer') ||
+        (isHomeCard ? card.querySelector('[data-testid="input-box-bottom-toolbar"]') : null);
       syncPeriodicTrigger(card, footer, modelBtn);
       syncOrchestratorSwitch(card, footer, modelBtn);
-      const isHomeCard = Boolean(card.closest('.agy-home') && !card.closest('[data-testid="conversation-view"]'));
       const cascadeId = isHomeCard ? '' : resolveCascadeId(inputBox);
       const inConvo = Boolean(cascadeId || card.closest('[data-testid="conversation-view"]'));
       if (card === primaryCard) {
@@ -447,7 +439,7 @@
           footer.removeAttribute('data-ag-cs-has-hud-widgets');
         }
         const composerShell = card.closest?.('#antigravity\\.agentSidePanelInputBox') || card.parentElement;
-        if (composerShell) composerShell.removeAttribute('data-ag-cs-rim');
+        if (composerShell) removeAttrIfPresent(composerShell, 'data-ag-cs-rim');
         if (hudSuppressed) {
           if (card === primaryCard) clearTurnBadges();
           if (runtime.openPopover) closeContextPopover();
@@ -556,13 +548,13 @@
       const speedEl = statsBtn.querySelector('.ag-cs-stat-speed');
       const totalEl = statsBtn.querySelector('.ag-cs-stat-total');
       const cacheEl = statsBtn.querySelector('.ag-cs-stat-cache');
-      if (turnsEl) turnsEl.textContent = turnsTxt;
+      if (turnsEl && turnsEl.textContent !== turnsTxt) turnsEl.textContent = turnsTxt;
       if (speedEl) {
-        speedEl.textContent = speedTxt;
+        if (speedEl.textContent !== speedTxt) speedEl.textContent = speedTxt;
         speedEl.style.display = speedTxt ? '' : 'none';
       }
-      if (totalEl) totalEl.textContent = totalTxt;
-      if (cacheEl) cacheEl.textContent = cacheTxt;
+      if (totalEl && totalEl.textContent !== totalTxt) totalEl.textContent = totalTxt;
+      if (cacheEl && cacheEl.textContent !== cacheTxt) cacheEl.textContent = cacheTxt;
     }
 
     if (resolveEffectiveRingMode(runtime.cfg.ringMode) === 'off') {
@@ -614,11 +606,11 @@
     }
     if (ringBtn.getAttribute('data-ag-cs-ring-key') !== ringKey) {
       ringBtn.setAttribute('data-ag-cs-ring-key', ringKey);
-      ringBtn.setAttribute('data-ring-mode', ring.mode);
-      ringBtn.setAttribute('data-ring-display', ringDisplay);
-      if (lowCtxRingAttr) ringBtn.setAttribute('data-ctx-low', lowCtxRingAttr);
-      else ringBtn.removeAttribute('data-ctx-low');
-      ringBtn.setAttribute('title', ringTitle);
+      setAttrIfChanged(ringBtn, 'data-ring-mode', ring.mode);
+      setAttrIfChanged(ringBtn, 'data-ring-display', ringDisplay);
+      if (lowCtxRingAttr) setAttrIfChanged(ringBtn, 'data-ctx-low', lowCtxRingAttr);
+      else removeAttrIfPresent(ringBtn, 'data-ctx-low');
+      setAttrIfChanged(ringBtn, 'title', ringTitle);
       if (ringBtn._agCsGraphicKey !== graphicKey) {
         const updateSingle = !dual && ringBtn._agCsGraphicKey && !ringBtn.hasAttribute('data-ring-dual');
         ringBtn._agCsGraphicKey = graphicKey;
@@ -631,8 +623,8 @@
           fill.setAttribute('stroke-dasharray', ringDasharray(5.5, pct));
           label.textContent = `${pctRound}%`;
         } else {
-          if (dual) ringBtn.setAttribute('data-ring-dual', '1');
-          else ringBtn.removeAttribute('data-ring-dual');
+          if (dual) setAttrIfChanged(ringBtn, 'data-ring-dual', '1');
+          else removeAttrIfPresent(ringBtn, 'data-ring-dual');
           ringBtn.innerHTML = `${dual ? dualRingSvg(dual, 'pct') : singleRingSvg(pct, strokeColor)}<span>${pctRound}%</span>`;
         }
       }

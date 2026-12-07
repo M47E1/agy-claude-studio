@@ -11,7 +11,7 @@
 Claude Studio 采用**零构建、零外部 npm 运行时依赖**架构（Node.js `>= 22`），核心分为四条协作链路：
 
 1. **宿主守护与 CDP 注入链路**：Antigravity 原生 MCP 宿主（`plugin/mcp-host.js`）维持单实例守护，由 `src/cdp.js` 按清单实时拼接渲染层 JS / CSS 并通过本地 CDP 注入 Antigravity 渲染进程。
-2. **Sidecar 三栏控制室链路**：`sidecars/studio/main.mjs` 注册 HTTP API 并通过 `sidecars/studio/server/html-bundle.mjs` 将 `ui/` 碎片动态拼接为单次响应 HTML 提供给 `sidecar_sdk`；配置变更写入 `plugin_data` 后经 `cdp-bridge.mjs` 触发渲染进程热刷新。
+2. **Sidecar 三栏控制室链路**：`sidecars/studio/main.mjs` 注册 HTTP API 并通过 `sidecars/studio/server/html-bundle.mjs` 将 `ui/` 碎片动态拼接为单次响应 HTML 提供给 `sidecar_sdk`。首帧只注入经过白名单验证的配色名，运行时宿主主题由窗口桥接同步；对话检查器绑定可确认的前台会话，不以后台运行状态代替选择。配置变更写入 `plugin_data` 后经 `cdp-bridge.mjs` 触发渲染进程热刷新。
 3. **升级兼容过渡链路**：已运行中的旧版 `main.mjs` 在插件热更新后、宿主重启前仍直接读取 `sidecars/studio/index.html`，该文件作为零 JS 静态双语重启过渡页兜底，重启后由新版 `main.mjs` 恢复完整控制室。
 4. **外围扩展链路**：Stop Hook 手机推送（`hooks.json` → `scripts/notify-stop.mjs`）、内置技能（`skills/studio-*`）、多语种词库（`locales/`）与 Windows C# 5 安装器（`installer/`）。
 
@@ -161,9 +161,9 @@ flowchart TD
 - `src/runtime/left-sidebar.js` — 独立项目导引线、空占位折叠和拥有节点的扩展区；仅对识别的原生结构写入私有标记，启动动作优先使用可验证的宿主路由。
 - `src/runtime/composer-layout.js` — 输入框布局、主卡片/会话的小螃蟹同步、悬浮胶囊与窄宽适配。原生环读数只写属性；仅对归属明确的手动面板挂载 /compact。程序刷新短暂隐藏自己打开的面板，释放后恢复宿主控制。
 - `src/runtime/page-translation.js` — DOM 增量全局汉化与第三方区域保护跳过。
-- `src/runtime/thought-translation.js` — 思考过程卡片折叠区双语翻译与流式渲染。
+- `src/runtime/thought-translation.js` — 通过 `runtime/stream-steps.js` 的共用面板识别定位思考正文；翻译框与原文节点配对，宿主复用节点时恢复原文。
 - `src/runtime/quota-retry.js` — 被动额度展示卡片与限流自动重试交互。
-- `src/runtime/stream-steps.js` — 流式工具步骤折叠条、状态汇总与对话分叉按钮。
+- `src/runtime/stream-steps.js` — 流式步骤折叠条与汇总；只读 Fiber 获取工具分组计数，以 CSS 伪元素展示。时间线启用时可暂时禁用相邻且等效的匿名会话样式表，不移动宿主节点，停用时恢复。
 - `src/runtime/chat-actions.js` — 对话本地文件链接右键菜单、灯箱交互与 `FILE_MENU_CLS` 边界。
 - `src/runtime/script-output.js` — 本地脚本执行结果在对话区的浮层/卡片展示。
 - `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 17 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
@@ -233,6 +233,7 @@ flowchart TD
   - `sidecars/studio/ui/scripts/live-tasks.js` — 对话活跃任务轮询与展示。
   - `sidecars/studio/ui/scripts/scripts.js` — 本地脚本工具箱增删改、运行与发送结果到对话。
   - `sidecars/studio/ui/scripts/inspector.js` — 对话上下文与工作区文件检查器交互。
+  - `sidecars/studio/ui/scripts/dock-width.js` — Dock 仅在绑定后测量独立的静态本地化骨架，并通过严格校验父窗口和来源的消息通道上报 CSS 像素宽度；原生窄栏仍使用 CSS 回退。
 
 ### 3.7 测试夹具与卫生门禁 (`test/`)
 

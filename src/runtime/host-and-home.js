@@ -630,16 +630,76 @@
     return m ? m[1] : s;
   }
 
+  const HIDDEN_VIEW = '[hidden], [aria-hidden="true"], [data-visible="false"]';
+  const SECONDARY_VIEW = '[data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"]';
+  const NON_HOME_VIEW = HIDDEN_VIEW + ', ' + SECONDARY_VIEW + ', [data-testid="conversation-view"]';
+  const HOME_GREETING = '[data-testid="home-greeting"]';
+
+  function isHostViewHidden(node) {
+    if (!node || node.closest?.(HIDDEN_VIEW)) return true;
+    if (node.checkVisibility?.({ visibilityProperty: true }) !== false) return false;
+    // display:contents has no box of its own, even when its descendants are visible.
+    if (typeof getComputedStyle !== 'function' || getComputedStyle(node).display !== 'contents') return true;
+    for (let cur = node; cur; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+    }
+    return false;
+  }
+
+  function eligibleHomeNode(node) {
+    return node && !node.closest?.(NON_HOME_VIEW) && !isHostViewHidden(node);
+  }
+
+  function findHomeGreeting(home) {
+    const first = home?.querySelector(HOME_GREETING);
+    if (!first || eligibleHomeNode(first)) return first || null;
+    return Array.from(home.querySelectorAll(HOME_GREETING)).find(eligibleHomeNode) || null;
+  }
+
+  function findHomeRoot() {
+    const legacy = document.querySelector('.agy-home');
+    if (eligibleHomeNode(legacy)) return legacy;
+    if (legacy) {
+      for (const home of document.querySelectorAll('.agy-home')) {
+        if (eligibleHomeNode(home)) return home;
+      }
+    }
+    // A greeting without the old wrapper is meaningful inside a dedicated sheet.
+    // Never promote body, the split shell, a chat or a secondary pane to Home.
+    for (const greeting of document.querySelectorAll(HOME_GREETING)) {
+      if (!eligibleHomeNode(greeting)) continue;
+      const sheet = greeting.closest?.('.agy-sheet');
+      if (sheet && sheet !== greeting && sheet !== document.body && sheet !== document.documentElement &&
+          !sheet.querySelector('[data-testid="conversation-view"], [data-testid="aux-pane-split"], [data-testid="side-panel-v2"], [data-side-panel-strip], [data-testid="sidecar-iframe-slot"]')) {
+        return sheet;
+      }
+    }
+    return null;
+  }
+
+  function isHomeComposer(node, home) {
+    if (!node || node.closest?.(NON_HOME_VIEW)) return false;
+    const scope = node.closest?.('.agy-home') || node.closest?.('.agy-sheet');
+    return Boolean(scope && scope === (home === undefined ? findHomeRoot() : home));
+  }
+
+  function pickPrimaryComposer(cards, home) {
+    const available = cards.filter(card => !isHostViewHidden(card));
+    // Keep the host's main chat primary in mixed/split layouts.
+    return available.find(card => !card.closest?.(SECONDARY_VIEW) && card.closest?.('[data-testid="conversation-view"]')) ||
+      available.find(card => isHomeComposer(card, home)) ||
+      available.find(card => !card.closest?.(SECONDARY_VIEW)) || available[0] || null;
+  }
+
   function resolveCascadeId(inputBox, opts = {}) {
+    if (isHomeComposer(inputBox)) return ''; // A reused input may still carry the previous chat ID.
     if (inputBox) {
       const selfAttrId = normalizeCascadeId(inputBox.getAttribute?.('data-cascade-id'));
       if (selfAttrId) return selfAttrId;
     }
     if (opts?.viewScopedOnly && !inputBox) return '';
     const cv = inputBox ? inputBox.closest('[data-testid="conversation-view"]') : document.querySelector('[data-testid="conversation-view"]');
-    if (inputBox && !cv && inputBox.closest('.agy-home')) {
-      return '';
-    }
     if (cv) {
       const attrId = normalizeCascadeId(cv.getAttribute('data-cascade-id'));
       if (attrId) return attrId;
@@ -819,7 +879,7 @@
     const h = ensureHooks();
     if (!h) return;
     if (force) homeVisitUsed = 0;
-    const home = document.querySelector('.agy-home');
+    const home = findHomeRoot();
     // Poll/store ticks can see the shell before its greeting marks the start of a visit.
     if (home && !wasHero && !force) return;
     const visit = homeVisitEpoch;
@@ -935,7 +995,7 @@
   const replacedGreetings = new Map();
   let wasHero = false;
 
-  function syncGreeting(inHero) {
+  function syncGreeting(inHero, greeting = findHomeGreeting(findHomeRoot())) {
     const entering = inHero && !wasHero;
     if (inHero !== wasHero) homeVisitEpoch++;
     wasHero = inHero;
@@ -946,18 +1006,11 @@
       if (runtime.cfg.homeLayout === 'studio') refreshUsageRollup(false);
     }
 
-    const h1 = document.querySelector('[data-testid="home-greeting"] h1');
+    const h1 = inHero ? greeting?.querySelector('h1') : null;
+    restoreGreetings(runtime.cfg.homeLayout === 'studio' ? h1 : null);
     if (!h1) return;
 
     if (runtime.cfg.homeLayout !== 'studio') {
-      h1.removeAttribute('data-ag-no-i18n');
-      const orig = replacedGreetings.get(h1);
-      if (orig !== undefined) {
-        if (h1.textContent !== orig.host) {
-          h1.textContent = orig.host;
-        }
-        replacedGreetings.delete(h1);
-      }
       if (domTranslator && typeof domTranslator.translateNode === 'function') {
         domTranslator.translateNode(h1);
       }
@@ -966,26 +1019,27 @@
 
     const name = getDisplayName();
     const target = name ? `What's up next, ${name}?` : "What's up next?";
-    h1.setAttribute('data-ag-no-i18n', '');
     if (h1.textContent !== target) {
+      const originalIgnore = h1.getAttribute('data-ag-no-i18n');
+      h1.setAttribute('data-ag-no-i18n', '');
       if (domTranslator && typeof domTranslator.revertNode === 'function') {
         domTranslator.revertNode(h1);
       }
       const prev = replacedGreetings.get(h1);
       const hostText = prev && h1.textContent === prev.written ? prev.host : h1.textContent || '';
       h1.textContent = target;
-      replacedGreetings.set(h1, { host: hostText, written: target });
+      replacedGreetings.set(h1, { host: hostText, written: target, originalIgnore: prev ? prev.originalIgnore : originalIgnore });
     }
   }
 
-  function restoreGreetings() {
-    for (const [el, rec] of replacedGreetings.entries()) {
-      el.removeAttribute('data-ag-no-i18n');
-      if (el.isConnected && el.textContent === rec.written) {
-        el.textContent = rec.host;
-      }
+  function restoreGreetings(keep = null) {
+    for (const [el, rec] of replacedGreetings) {
+      if (el === keep) continue;
+      if (rec.originalIgnore == null) el.removeAttribute('data-ag-no-i18n');
+      else el.setAttribute('data-ag-no-i18n', rec.originalIgnore);
+      if (el.textContent === rec.written) el.textContent = rec.host;
+      replacedGreetings.delete(el);
     }
-    replacedGreetings.clear();
   }
 
   // ── Home Dashboard Card Renderer ───────────────────────────────────────
@@ -995,13 +1049,16 @@
   let modelColours = usageCore.createHomeModelColours();
 
   function ensurePanelSeat() {
-    const home = document.querySelector('.agy-home');
+    const home = findHomeRoot();
     if (!home || runtime.cfg.homeLayout !== 'studio') {
       unmountPanelSeat();
       return null;
     }
-    const greeting = home.querySelector('[data-testid="home-greeting"]');
-    if (!greeting || !greeting.parentElement) return null;
+    const greeting = findHomeGreeting(home);
+    if (!greeting?.parentElement) {
+      unmountPanelSeat();
+      return null;
+    }
 
     if (!panelSeat || !panelSeat.isConnected || panelSeat.parentElement !== greeting.parentElement) {
       unmountPanelSeat();
@@ -1356,8 +1413,9 @@
     rippleMount = null;
   }
 
-  function syncRipple() {
-    const home = runtime.cfg.homeRipple !== false && runtime.cfg.homeLayout !== 'off' ? document.querySelector('.agy-home') : null;
+  function syncRipple(root) {
+    const home = runtime.cfg.homeRipple !== false && runtime.cfg.homeLayout !== 'off'
+      ? (root === undefined ? findHomeRoot() : root) : null;
     if (rippleMount && (rippleMount.root !== home || !rippleMount.canvas.isConnected)) {
       unmountRipple();
     }
@@ -1522,6 +1580,7 @@
     syncWindowUnreadConfig, teardownWindowUnreadBadge, pollUnreadStore,
     cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS, sameCascadeId, ensureHooks, findCascadeAgentStateProvider,
     unwatchAllAgentStateProviders, watchAgentStateProvider, resolveTrajectoryPayload,
+    findHomeRoot, findHomeGreeting, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
     normalizeCascadeId, resolveCascadeId, usageRecords, saveUsageCache, refreshUsageRollup,
     syncGreeting, restoreGreetings, unmountPanelSeat, renderHomePanel, motionReduced,
     unmountRipple, syncRipple,

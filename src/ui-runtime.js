@@ -78,6 +78,7 @@
     try { globalThis[Symbol.for('ag-cs.branch-edit-cleanup')]?.(); } catch {}
     // The registered cleanup survives a lost controller and removes only the owned title Text.
     globalThis[Symbol.for('ag-cs.window-unread-cleanup')]?.();
+    try { globalThis[Symbol.for('ag-cs.dock-width-cleanup')]?.(); } catch {}
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
@@ -101,8 +102,8 @@
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-tree-row data-ag-cs-project-active data-ag-cs-empty-project data-ag-cs-empty-placeholder
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
-      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
-      data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
+      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
+      data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
       if (!el) return;
@@ -110,17 +111,30 @@
         if (name.startsWith('data-ag-cs-') && el.hasAttribute?.(name)) el.removeAttribute(name);
       }
     };
+    // A marker can be cloned by the host. Only reset the exact CSSStyleSheet we changed.
+    const duplicateSheetKey = Symbol.for('ag-cs.duplicate-style-sheet');
+    // React can also drop the marker without replacing its sheet.
+    document.querySelectorAll('style').forEach(el => {
+      if (el[duplicateSheetKey]) {
+        el[duplicateSheetKey].disabled = false;
+        delete el[duplicateSheetKey];
+      }
+      if (el.hasAttribute('data-ag-cs-duplicate-style')) el.removeAttribute('data-ag-cs-duplicate-style');
+    });
     document.querySelectorAll('[data-ag-cs-fork-tip-owned="1"]').forEach(el => {
       el.removeAttribute('title');
       el.removeAttribute('data-ag-cs-fork-tip-owned');
     });
     document.querySelectorAll('[data-ag-cs-docked-slot], [data-ag-cs-dock-hidden]').forEach(slot => {
+      if (slot.parentElement?.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
       for (const edge of ['left', 'top', 'width', 'height']) {
         slot.parentElement?.style?.removeProperty?.('--ag-cs-dock-slot-' + edge);
       }
     });
     const stripHost = el => {
       strip(el);
+      // React owns the slot's inline style. Only the parent holds our overlay variables.
+      if (el.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
       for (const prop of ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut',
         '--ag-cs-dock-w', '--ag-cs-dock-solo-pr', '--ag-cs-dock-inset-top', '--ag-cs-split-w',
         '--ag-cs-dock-slot-left', '--ag-cs-dock-slot-top', '--ag-cs-dock-slot-width', '--ag-cs-dock-slot-height',
@@ -275,9 +289,16 @@
   if (typeof module === 'object' && module.exports) module.exports = Object.assign(mount, { clearRuntimeDom });
   else root.__agCsUiMain = mount;
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (initialConfig, cfg, STORAGE_SETTINGS_KEY, reconcile, factories) {
+  function setAttrIfChanged(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+  function removeAttrIfPresent(el, name) {
+    if (el.hasAttribute(name)) el.removeAttribute(name);
+  }
   // Mutable bindings stay with their owner. Accessors keep refresh and teardown in sync.
   const runtime = {
     initialConfig, STORAGE_SETTINGS_KEY, reconcile, ensureSettingsSection, scheduleSync, onStoreChanged,
+    setAttrIfChanged, removeAttrIfPresent,
     get cfg() { return cfg; },
     get submitSyncTimers() { return submitSyncTimers; },
   };
@@ -290,7 +311,7 @@
     cancelAnimationFrame, snapshotWaiters, getLang, uiText, cleanupLegacyAuroraArtifacts,
     invalidateEffortCutCache, cancelPendingEffortBadgeRaf, isEffortSliderEnabled,
     syncWindowsTitleBarOverlay, onWindowFocusTitleBar, applyRootAttrs, sameCascadeId,
-    ensureHooks, unwatchAllAgentStateProviders, resolveCascadeId, usageRecords,
+    ensureHooks, unwatchAllAgentStateProviders, resolveCascadeId, usageRecords, findHomeRoot, findHomeGreeting,
     refreshUsageRollup, syncGreeting, restoreGreetings, unmountPanelSeat, renderHomePanel,
     motionReduced, unmountRipple, syncRipple, activeTrajCache, resolveCardConvoData,
     closeContextPopover, formatCompactK, clearQuotaFeedback, getQuotaManualCooldown,
@@ -319,7 +340,7 @@
     onDocQuotaCompositionStart, onDocQuotaCompositionEnd, isQuotaEntryActive,
     disarmQuotaRetryEntry, checkQuotaRetryConversationSwitches, cancelQuotaRetryForComposer,
     clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
-    syncWorkedForSummaries, syncQuotaAutoRetry, teardownQuotaAutoRetry, refreshFileMenus, handleFileMenuResult,
+    syncWorkedForSummaries, syncConversationStyles, noteConversationStyleMutations, syncQuotaAutoRetry, teardownQuotaAutoRetry, refreshFileMenus, handleFileMenuResult,
     clearFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, closeScriptOutputCard, showScriptOutputInChat,
@@ -469,40 +490,41 @@
     }
   }
 
-  function syncHomeSheetAttr() {
+  function syncHomeSheetAttr(home) {
     const nextSheets = new Set();
     const nextCrabTips = new Set();
     const needHomeSheet = getEffectivePalette() !== 'host' || cfg.homeLayout !== 'off';
-    if (needHomeSheet && typeof document.querySelectorAll === 'function') {
-      const homes = document.querySelectorAll('.agy-home');
-      for (let i = 0; i < homes.length; i += 1) {
-        const home = homes[i];
-        const sheet = typeof home?.closest === 'function' ? home.closest('.agy-sheet') : null;
-        if (sheet) {
-          nextSheets.add(sheet);
-          if (sheet.getAttribute?.('data-ag-cs-home-sheet') !== '1') {
-            sheet.setAttribute('data-ag-cs-home-sheet', '1');
-          }
-          taggedHomeSheets.add(sheet);
+    if (needHomeSheet && home) {
+      const sheet = typeof home?.closest === 'function' ? home.closest('.agy-sheet') : null;
+      if (sheet) {
+        nextSheets.add(sheet);
+        if (sheet.getAttribute?.('data-ag-cs-home-sheet') !== '1') {
+          sheet.setAttribute('data-ag-cs-home-sheet', '1');
         }
-        if (cfg.homeLayout === 'studio' && home && typeof home.querySelector === 'function' && home.querySelector('.ag-cs-crab')) {
-          const homeChildren = Array.from(home.children || []);
-          for (let j = 0; j < homeChildren.length; j += 1) {
-            const wrap = homeChildren[j];
-            if (!wrap || wrap.tagName !== 'DIV' || wrap.classList?.contains?.('ag-cs-ripple-host')) continue;
-            const firstCol = wrap.firstElementChild;
-            if (!firstCol || firstCol.tagName !== 'DIV') continue;
-            const colChildren = Array.from(firstCol.children || []);
-            const hasPopulatedTips = colChildren.some(
-              (c) => c && c.tagName === 'DIV' && c.classList?.contains?.('mt-auto') && c.childElementCount > 0
-            );
-            if (hasPopulatedTips) {
-              nextCrabTips.add(firstCol);
-              if (firstCol.getAttribute?.('data-ag-cs-home-crab-tips') !== '1') {
-                firstCol.setAttribute('data-ag-cs-home-crab-tips', '1');
-              }
-              taggedHomeCrabTips.add(firstCol);
+        // Reuse only the ripple positioning and greeting rules on the fallback sheet;
+        // the legacy flex-column layout is not a verified part of that skeleton.
+        if (sheet === home && !home.classList?.contains?.('agy-home')) {
+          if (!sheet.hasAttribute('data-ag-cs-in-home')) sheet.setAttribute('data-ag-cs-in-home', '1');
+        } else if (sheet.hasAttribute('data-ag-cs-in-home')) sheet.removeAttribute('data-ag-cs-in-home');
+        taggedHomeSheets.add(sheet);
+      }
+      if (cfg.homeLayout === 'studio' && home.classList?.contains?.('agy-home') && home.querySelector('.ag-cs-crab')) {
+        const homeChildren = Array.from(home.children || []);
+        for (let j = 0; j < homeChildren.length; j += 1) {
+          const wrap = homeChildren[j];
+          if (!wrap || wrap.tagName !== 'DIV' || wrap.classList?.contains?.('ag-cs-ripple-host')) continue;
+          const firstCol = wrap.firstElementChild;
+          if (!firstCol || firstCol.tagName !== 'DIV') continue;
+          const colChildren = Array.from(firstCol.children || []);
+          const hasPopulatedTips = colChildren.some(
+            (c) => c && c.tagName === 'DIV' && c.classList?.contains?.('mt-auto') && c.childElementCount > 0
+          );
+          if (hasPopulatedTips) {
+            nextCrabTips.add(firstCol);
+            if (firstCol.getAttribute?.('data-ag-cs-home-crab-tips') !== '1') {
+              firstCol.setAttribute('data-ag-cs-home-crab-tips', '1');
             }
+            taggedHomeCrabTips.add(firstCol);
           }
         }
       }
@@ -511,6 +533,7 @@
       if (!sheet.isConnected || !nextSheets.has(sheet)) {
         try {
           sheet.removeAttribute('data-ag-cs-home-sheet');
+          sheet.removeAttribute('data-ag-cs-in-home');
         } catch {}
         taggedHomeSheets.delete(sheet);
       }
@@ -534,20 +557,21 @@
     applyRootAttrs();
     syncGeminiLoaderHosts();
     syncGlassSearchHosts();
-    syncHomeSheetAttr();
+    const home = findHomeRoot();
+    syncHomeSheetAttr(home);
     syncSidebarGlyphRows();
-    const inHero = Boolean(document.querySelector('.agy-home [data-testid="home-greeting"]'));
-    syncGreeting(inHero);
-    if (inHero && cfg.homeLayout === 'studio') {
+    const greeting = findHomeGreeting(home);
+    syncGreeting(Boolean(greeting), greeting);
+    if (greeting && cfg.homeLayout === 'studio') {
       renderHomePanel();
     } else {
       unmountPanelSeat();
     }
-    syncRipple();
+    syncRipple(home);
     syncQuotaAutoRetry();
     syncStreamStepVisuals();
     syncWorkedForSummaries();
-    syncComposers();
+    syncComposers(home);
     // A composer or its top bar may disappear in this very sync.
     closeDetachedHudOverlays();
     syncPinnedStudioDock();
@@ -626,8 +650,7 @@
         runtime.openPsDrawer._agCsRefreshContent();
       }
     }
-    const inHero = Boolean(document.querySelector('.agy-home'));
-    if (inHero && cfg.homeLayout === 'studio') {
+    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
       refreshUsageRollup(false);
     }
     scheduleSync();
@@ -825,7 +848,7 @@
     if (
       ev?.target?.closest &&
       ev.target.closest(
-        'button[data-testid="thinking-collapsible-trigger"], button[data-testid="tool-group-collapsible"], button[data-testid="worked-for-collapsible"], [data-step-index] .group.flex.w-full.min-w-0.items-center'
+        'button[data-testid="thinking-collapsible-trigger"], button[data-testid="tool-group-collapsible"], button[data-testid="worked-for-collapsible"], [data-step-index] .group.flex.items-center, [data-step-index] button, [data-step-index] [role="button"]'
       )
     ) {
       scheduleSync();
@@ -1061,6 +1084,7 @@
     if (!m || m.type !== 'attributes') return false;
     const attr = m.attributeName;
     if (
+      attr !== 'src' && attr !== 'data-sidecar-id' && attr !== 'data-sidecar-url' &&
       attr !== 'data-aux-pane-open' &&
       attr !== 'data-active-tab-id' &&
       attr !== 'data-cascade-id' &&
@@ -1072,6 +1096,12 @@
     }
     const targetEl = m.target && typeof m.target.closest === 'function' ? m.target : m.target?.parentElement;
     if (!targetEl || typeof targetEl.closest !== 'function') return false;
+    if (attr === 'src') {
+      return targetEl.tagName === 'IFRAME' && Boolean(targetEl.closest('[data-testid="sidecar-iframe-slot"]'));
+    }
+    if (attr === 'data-sidecar-id' || attr === 'data-sidecar-url') {
+      return Boolean(targetEl.matches?.('[data-testid="sidecar-iframe-slot"]'));
+    }
     if (attr === 'data-split-transition') {
       return Boolean(targetEl.matches?.('[data-testid="aux-pane-split"]'));
     }
@@ -1113,9 +1143,16 @@
     return true;
   }
 
+  const VIEW_MARKERS = '.agy-sheet, .agy-home, [data-testid="home-greeting"], [data-testid="conversation-view"], [data-testid="agent-input-box"]';
+  function isViewVisibilityMutation(m) {
+    return (m.attributeName === 'hidden' || m.attributeName === 'aria-hidden' || m.attributeName === 'data-visible') &&
+      m.target?.matches?.(VIEW_MARKERS);
+  }
+
   function isTrackedHostClassMutation(m, targetEl) {
     if (m.attributeName !== 'class' || !targetEl || targetEl.nodeType !== 1) return false;
     const tag = String(targetEl.tagName || '').toLowerCase();
+    if (targetEl.matches?.('.agy-home, .agy-sheet, .surface-composer-card, .agy-composer-footer')) return true;
     if (tag === 'svg' && cfg.geminiLoader !== false) {
       if (
         targetEl.classList?.contains?.('animate-spin') ||
@@ -1153,7 +1190,9 @@
     }
     if (isOwnPluginNode(m.target)) return true;
     if (m.type === 'attributes' && m.target !== document.body && m.target !== document.documentElement) {
-      if (isDockStateAttrMutation(m)) return false;
+      if (m.attributeName === 'aria-expanded' && cfg.stepTimelineStyle !== 'off' &&
+          targetEl?.getAttribute?.('data-testid') === 'worked-for-collapsible') return false;
+      if (isViewVisibilityMutation(m) || isDockStateAttrMutation(m)) return false;
       if (cfg.sidebarEmptyCollapse && ['aria-expanded', 'aria-disabled', 'disabled'].includes(m.attributeName) &&
           targetEl?.matches?.('button[data-testid="project-header"]')) return false;
       if (cfg.sidebarPolish && ['data-selected', 'aria-current', 'aria-selected'].includes(m.attributeName) &&
@@ -1269,6 +1308,7 @@
   }
   const observer = new MutationObserver((mutations) => {
     if (runtime.destroyed || mutations.length === 0) return;
+    noteConversationStyleMutations(mutations);
     // Also handle a host removal inside our own HUD, before ignoring plugin mutations.
     closeDetachedHudOverlays();
     let hasRelevant = false;
@@ -1283,6 +1323,10 @@
         shouldInvalidatePluginCache = true;
       }
       if (isDockStateAttrMutation(m)) {
+        if (m.attributeName === 'data-cascade-id' || isViewVisibilityMutation(m)) {
+          hasRelevant = true;
+          hasNonCharData = true;
+        }
         hasDockAttrOnly = true;
         if (m.attributeName === 'data-visible' || m.attributeName === 'data-aux-pane-open' || m.attributeName === 'data-active-tab-id') {
           invalidateEffortCutCache();
@@ -1541,7 +1585,7 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'disabled', 'aria-expanded', 'aria-disabled', 'data-selected', 'aria-current', 'aria-selected', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
+      attributeFilter: ['class', 'disabled', 'aria-expanded', 'aria-disabled', 'data-selected', 'aria-current', 'aria-selected', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition', 'data-sidecar-id', 'data-sidecar-url', 'src', 'hidden', 'aria-hidden'],
     });
     for (const [evName, handler] of DOC_LISTENERS) {
       document.addEventListener(evName, handler, true);
@@ -1560,11 +1604,13 @@
       if (runtime.destroyed) return;
       runtime.pollUnreadStore();
       if (document.hidden) return;
+      syncConversationStyles(); // Recheck CSSOM-only edits, which do not generate DOM records.
       applyRootAttrs();
-      if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
+      const home = findHomeRoot();
+      if (home && cfg.homeLayout === 'studio') {
         refreshUsageRollup(false);
       }
-      if (document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
+      if (home || document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
         scheduleSync();
       } else {
         if (cfg.sidebarPolish || cfg.sidebarEmptyCollapse || cfg.sidebarExtensionsSection) syncLeftSidebar();
@@ -1579,9 +1625,10 @@
 
     runtime.syncWindowUnreadConfig?.();
     ensureHooks(true);
+    syncConversationStyles();
     applyRootAttrs();
     runSync();
-    if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
+    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
       refreshUsageRollup(false);
     }
   }
@@ -1774,6 +1821,7 @@
     if (window.__agCsI18n === domTranslator) delete window.__agCsI18n;
     delete window.__agCsOnPeriodicSyncResult;
     cleanupAllQuotaSlimBanners();
+    syncConversationStyles(); // destroyed: restore even sheets in now-detached React subtrees.
     clearStreamStepVisuals();
     clearWorkedForSummaries();
   }

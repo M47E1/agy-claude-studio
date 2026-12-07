@@ -382,9 +382,12 @@
     }
 
     // Event Bindings
-    document.getElementById('tab-btn-chat').addEventListener('click', () => setActiveTab('chat'));
-    document.getElementById('tab-btn-tools').addEventListener('click', () => setActiveTab('tools'));
-    document.getElementById('tab-btn-settings').addEventListener('click', () => setActiveTab('settings'));
+    for (const tab of ['chat', 'tools', 'settings']) {
+      document.getElementById('tab-btn-' + tab).addEventListener('click', () => {
+        if (tab !== 'settings') setResetPrompt(false, false);
+        setActiveTab(tab);
+      });
+    }
     document.getElementById('btn-header-upgrade')?.addEventListener('click', triggerSelfUpdate);
 
     const updateSecEl = document.getElementById('update-section');
@@ -486,6 +489,48 @@
     document.getElementById('btn-reset-i18n-pack').addEventListener('click', () => triggerResetI18nPack());
     document.getElementById('btn-reinject').addEventListener('click', () => postAction('/api/reinject', 'btnReinject'));
     document.getElementById('btn-remove').addEventListener('click', () => postAction('/api/remove', 'btnRemove'));
-    document.getElementById('btn-reset').addEventListener('click', () => postAction('/api/reset', 'btnReset'));
+    const resetButton = document.getElementById('btn-reset');
+    const resetPrompt = document.getElementById('reset-prompt');
+    const resetCancel = document.getElementById('btn-reset-cancel');
+    const resetConfirm = document.getElementById('btn-reset-confirm');
+    let resetPending = false;
+
+    function setResetPrompt(open, focus = true) {
+      if (resetPending) return;
+      resetPrompt.hidden = !open;
+      resetButton.hidden = open;
+      resetButton.setAttribute('aria-expanded', String(open));
+      if (focus) (open ? resetCancel : resetButton).focus();
+    }
+
+    resetButton.addEventListener('click', () => setResetPrompt(true));
+    resetCancel.addEventListener('click', () => setResetPrompt(false));
+    resetPrompt.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') setResetPrompt(false);
+    });
+    resetConfirm.addEventListener('click', async () => {
+      if (resetPrompt.hidden || resetPending) return;
+      resetPending = resetCancel.disabled = resetConfirm.disabled = true;
+      const t = getT();
+      try {
+        const res = await apiFetch('/api/reset');
+        const data = await res.json();
+        if (!res.ok || data?.ok !== true) throw new Error(data?.error || 'Error');
+        currentConfig = data.config;
+      } catch (err) {
+        showToast(t.actionFail(t.btnReset, err.message), 'err');
+        return;
+      } finally {
+        resetPending = resetCancel.disabled = resetConfirm.disabled = false;
+      }
+      setResetPrompt(false, false);
+      const cleared = resetStudioUiPreferences();
+      lastUpdateCheck = null;
+      syncHostThemeAttr();
+      renderStaticChrome();
+      renderForm(currentConfig, { force: true });
+      document.getElementById('tab-btn-chat').focus();
+      showToast(cleared ? t.actionOk(t.btnReset) : t.resetPrefsUnavailable, cleared ? 'ok' : 'err');
+    });
     document.getElementById('btn-refresh').addEventListener('click', refreshStatus);
 
