@@ -229,6 +229,7 @@ flowchart TD
   - `sidecars/studio/ui/scripts/live-tasks.js` — 对话活跃任务轮询与展示。
   - `sidecars/studio/ui/scripts/scripts.js` — 本地脚本工具箱增删改、运行与发送结果到对话。
   - `sidecars/studio/ui/scripts/inspector.js` — 对话上下文与工作区文件检查器交互。
+  - `sidecars/studio/ui/scripts/dock-width.js` — Dock 仅在绑定后测量独立的静态本地化骨架，并通过严格校验父窗口和来源的消息通道上报 CSS 像素宽度；原生窄栏仍使用 CSS 回退。
 
 ### 3.7 测试夹具与卫生门禁 (`test/`)
 

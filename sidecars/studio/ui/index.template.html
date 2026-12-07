@@ -460,6 +460,35 @@
   <div class="toast" id="toast"></div>
   </div>
 
+  <!-- Never clone the live panels: their titles, counts, paths and output are unbounded. -->
+  <template id="dock-width-skeleton">
+    <div class="dock-width-skeleton" inert aria-hidden="true">
+      <div class="header-top">
+        <div class="brand"><span class="brand-badge"></span><span class="brand-title" data-metric="brand"></span></div>
+        <div class="header-right">
+          <button type="button" class="upgrade-pill" data-metric="upgrade"></button>
+          <span class="status-pill"><span class="dot"></span><span data-metric="status"></span></span>
+        </div>
+      </div>
+      <div class="tab-bar">
+        <button type="button" class="tab-btn" data-metric="chat"></button>
+        <button type="button" class="tab-btn" data-metric="tools"></button>
+        <button type="button" class="tab-btn" data-metric="settings"></button>
+      </div>
+      <div class="cd-live-top">
+        <div class="cd-live-left"><span class="live-dot-pulse"></span><span class="cd-live-title" data-metric="activity"></span></div>
+        <div class="cd-live-right"><button type="button" class="cd-sub-toggle"><span data-metric="subs"></span><span class="cd-chev"></span></button><span class="cd-live-elapsed">88m 88s</span></div>
+      </div>
+      <div class="settings-split">
+        <div class="settings-rail"></div>
+        <div class="settings-stage">
+          <div class="row"><span class="row-name" data-metric="language"></span><select tabindex="-1"><option></option></select></div>
+          <div class="row"><span class="row-name" data-metric="compact"></span><span class="switch"></span></div>
+        </div>
+      </div>
+    </div>
+  </template>
+
   <script>
     /* __STUDIO_SCRIPTS__ */
   </script>

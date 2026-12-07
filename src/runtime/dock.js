@@ -202,9 +202,8 @@
   // ── Persistent 3-Column Claude Studio Dock ────────────────────────────────
   const DOCK_WIDTH_KEY = 'agCsPinnedDockWidth';
   const DOCK_COLLAPSED_KEY = 'agCsPinnedDockCollapsed';
-  const DOCK_DEFAULT_WIDTH = 310;
-  const DOCK_MIN_WIDTH = 250;
-  const DOCK_MAX_WIDTH = 480;
+  const { DOCK_DEFAULT_WIDTH, DOCK_FALLBACK_MIN, DOCK_MAX_MIN, DOCK_MAX_WIDTH, clampPinnedDockWidth, dockWidthTargetOrigin } =
+    globalThis.__agCsSidecarCore || require('../sidecar-core');
   const DOCK_MIN_SPLIT_WIDTH = 900;
   const DOCK_MIN_SOLO_SPLIT_WIDTH = 560;
   const DOCK_COLLAPSED_WIDTH = 28;
@@ -255,7 +254,7 @@
 
   try {
     const savedW = Number(localStorage.getItem(DOCK_WIDTH_KEY));
-    if (Number.isFinite(savedW) && savedW >= DOCK_MIN_WIDTH && savedW <= DOCK_MAX_WIDTH) {
+    if (Number.isFinite(savedW) && savedW >= DOCK_FALLBACK_MIN && savedW <= DOCK_MAX_WIDTH) {
       pinnedDock.width = Math.round(savedW);
     }
     pinnedDock.collapsed = localStorage.getItem(DOCK_COLLAPSED_KEY) === '1';
@@ -277,12 +276,76 @@
     return { badge: '常驻', collapseTitle: '收起常驻 Claude Studio', expandTitle: '展开常驻 Claude Studio', railLabel: 'Studio' };
   }
 
-  function clampPinnedDockWidth(rawWidth, splitWidth, soloMode = false) {
-    const reservedOther = soloMode ? 340 : 340 + 308;
-    const maxAllowed = Number.isFinite(splitWidth) && splitWidth > 0
-      ? Math.max(DOCK_MIN_WIDTH, Math.min(DOCK_MAX_WIDTH, Math.floor(splitWidth - reservedOther)))
-      : DOCK_MAX_WIDTH;
-    return Math.max(DOCK_MIN_WIDTH, Math.min(maxAllowed, Math.round(rawWidth || DOCK_DEFAULT_WIDTH)));
+  const widthCleanupKey = Symbol.for('ag-cs.dock-width-cleanup');
+  let widthBinding = null;
+  // A generation rejects queued reports after iframe reload/rebind. Identity
+  // comes from the exact WindowProxy and serialized origin, not this number.
+  let widthGeneration = Math.floor(Math.random() * 2 ** 40);
+
+  function bindingMatches(frame, slot) {
+    const b = widthBinding;
+    return b && b.frame === frame && b.slot === slot && b.win === frame.contentWindow &&
+      b.src === frame.getAttribute('src') && b.url === slot.getAttribute('data-sidecar-url') &&
+      b.id === slot.getAttribute('data-sidecar-id');
+  }
+
+  function releaseDockWidth() {
+    const b = widthBinding;
+    if (!b) return;
+    widthBinding = null;
+    window.removeEventListener?.('message', onDockWidthReport);
+    b.frame.removeEventListener?.('load', b.onLoad);
+    try { b.win.postMessage({ type: 'ag-cs:release-dock-min-width', requestId: b.requestId }, b.origin); } catch {}
+    if (globalThis[widthCleanupKey] === releaseDockWidth) delete globalThis[widthCleanupKey];
+  }
+
+  function onDockWidthReport(ev) {
+    const b = widthBinding;
+    const msg = ev?.data;
+    if (!b || runtime.destroyed || ev?.source !== b.win || ev.origin !== b.origin ||
+        !msg || typeof msg !== 'object' || Array.isArray(msg) || msg.type !== 'ag-cs:dock-min-width' ||
+        msg.requestId !== b.requestId || !Number.isFinite(msg.minWidth) || msg.minWidth <= 0 ||
+        Object.keys(msg).length !== 3 || !['type', 'requestId', 'minWidth'].every(k => Object.hasOwn(msg, k))) return;
+    if (!b.frame.isConnected || pinnedDock.iframeEl !== b.frame || pinnedDock.slotEl !== b.slot ||
+        !bindingMatches(b.frame, b.slot) || b.frame.closest('[data-testid="sidecar-iframe-slot"]') !== b.slot) return;
+    const measured = Math.min(DOCK_MAX_MIN, Math.ceil(msg.minWidth));
+    if (measured === b.measured) return;
+    b.measured = measured;
+    scheduleDockPositionSync(); // Re-select the active frame before writing any layout.
+  }
+
+  function bindDockWidth(frame, slot) {
+    if (bindingMatches(frame, slot)) return;
+    releaseDockWidth();
+    const src = frame.getAttribute('src'), url = slot.getAttribute('data-sidecar-url'), id = slot.getAttribute('data-sidecar-id');
+    const origin = dockWidthTargetOrigin(src, url, id);
+    const win = frame.contentWindow;
+    if (!origin || !win || typeof win.postMessage !== 'function') return;
+    const requestId = ++widthGeneration;
+    const onLoad = () => {
+      if (widthBinding?.requestId !== requestId) return;
+      releaseDockWidth();
+      scheduleDockPositionSync(); // Revalidate after navigation, even with a surviving WindowProxy.
+    };
+    widthBinding = { frame, slot, win, src, url, id, origin, requestId, onLoad, measured: null };
+    globalThis[widthCleanupKey] = releaseDockWidth;
+    frame.addEventListener?.('load', onLoad);
+    window.addEventListener?.('message', onDockWidthReport);
+    try { win.postMessage({ type: 'ag-cs:request-dock-min-width', requestId }, origin); } catch { releaseDockWidth(); }
+  }
+
+  function tooNarrowForDock(splitWidth, soloMode, requirePositive = false) {
+    const minRequired = soloMode ? DOCK_MIN_SOLO_SPLIT_WIDTH : DOCK_MIN_SPLIT_WIDTH;
+    return requirePositive ? !(splitWidth >= minRequired) : splitWidth > 0 && splitWidth < minRequired;
+  }
+
+  function renderedDockWidth(splitWidth, preferred = pinnedDock.width) {
+    const measured = widthBinding?.measured;
+    // Inset mode adds card padding and body borders outside the iframe. Read
+    // from our own Dock only, during layout, never inside a message handler.
+    const inner = measured && pinnedDock.bodyEl?.clientWidth;
+    const chrome = inner > 0 ? Math.max(0, pinnedDock.el.offsetWidth - inner) : 0;
+    return clampPinnedDockWidth(preferred, splitWidth, pinnedDock.soloMode, measured, chrome);
   }
 
   function findFloatingTopRightCluster(scope = null) {
@@ -362,7 +425,7 @@
   function syncDockSplitMetrics(split) {
     if (!split) return { splitW: 0, insetTop: 0, insetChanged: false };
     const splitRect = typeof split.getBoundingClientRect === 'function' ? split.getBoundingClientRect() : null;
-    const splitW = splitRect && Number.isFinite(splitRect.width) && splitRect.width > 0 ? Math.round(splitRect.width) : 0;
+    const splitW = splitRect && Number.isFinite(splitRect.width) && splitRect.width > 0 ? Math.floor(splitRect.width) : 0;
     const insetTop = measureDockInsetTop(split);
     const wasInset = split.getAttribute?.('data-ag-cs-dock-inset') === '1';
     const prevInsetVal = split.style?.getPropertyValue?.('--ag-cs-dock-inset-top') || '';
@@ -464,6 +527,7 @@
   }
 
   function releaseDockedStudioSlot({ keepHidden = false } = {}) {
+    releaseDockWidth();
     if (pinnedDock.iframeEl) {
       detachConvoSyncIframe(pinnedDock.iframeEl);
       detachThemeSyncIframe(pinnedDock.iframeEl);
@@ -532,7 +596,8 @@
 
   function stopDockTracking() {
     if (pinnedDock.posRaf) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pinnedDock.posRaf);
+      if (typeof requestAnimationFrame === 'function') cancelAnimationFrame?.(pinnedDock.posRaf);
+      else clearTimeout(pinnedDock.posRaf);
       pinnedDock.posRaf = 0;
     }
     if (pinnedDock.trackRaf) {
@@ -1164,7 +1229,7 @@
     for (const iframe of iframes) {
       const slot = typeof iframe.closest === 'function' ? iframe.closest('[data-testid="sidecar-iframe-slot"]') : null;
       const overlay = slot?.parentElement || null;
-      if (!slot || !overlay) continue;
+      if (!slot || !overlay || overlay.getAttribute?.('data-testid') === 'sidecar-iframe-slot') continue;
       const url = iframe.getAttribute?.('src') || iframe.src || slot.getAttribute?.('data-sidecar-url') || '';
       let slotCid = extractConversationIdFromUrl(url);
       if (home) {
@@ -1236,14 +1301,24 @@
 
   function syncPinnedStudioDockPosition(preFound = null) {
     if (runtime.destroyed || !pinnedDock.el || !pinnedDock.el.isConnected) return;
-    if (pinnedDock.splitEl) {
-      syncDockSplitMetrics(pinnedDock.splitEl);
+    const { splitW } = syncDockSplitMetrics(pinnedDock.splitEl);
+    if (tooNarrowForDock(splitW, pinnedDock.soloMode)) {
+      teardownPinnedStudioDock(); // A split can shrink without a window resize.
+      return;
     }
     if (pinnedDock.collapsed || pinnedDock.auxMaximized || isAuxPaneMaximized(pinnedDock.splitEl)) {
       hideStudioSlotWhileCollapsed(preFound);
       return;
     }
     const found = preFound || findLiveStudioSlot();
+    if (widthBinding && (!found || !bindingMatches(found.iframe, found.slot))) releaseDockWidth();
+    // This also re-clamps on ResizeObserver-only split changes, without writing
+    // the user's persistent drag preference or relying on a window resize.
+    const nextWidth = renderedDockWidth(splitW);
+    if (setStylePropIfChanged(pinnedDock.splitEl?.style, '--ag-cs-dock-w', nextWidth + 'px')) {
+      invalidateEffortCutCache();
+      if (!pinnedDock.soloMode) notifyHostAuxReposition();
+    }
     if (!found) {
       if (waitForStudioRemount()) return;
       releaseDockedStudioSlot();
@@ -1298,20 +1373,18 @@
     pinnedDock.slotEl = found.slot;
     pinnedDock.iframeEl = found.iframe;
     pinnedDock.overlayEl = found.overlay;
+    bindDockWidth(found.iframe, found.slot);
     syncDockedIframeConversation(found.iframe, found.activeCid);
     syncStudioIframeHostTheme(found.iframe);
   }
 
   function scheduleDockPositionSync() {
     if (runtime.destroyed || pinnedDock.posRaf) return;
-    if (typeof requestAnimationFrame === 'function') {
-      pinnedDock.posRaf = requestAnimationFrame(() => {
-        pinnedDock.posRaf = 0;
-        syncPinnedStudioDockPosition();
-      });
-    } else {
+    const sync = () => {
+      pinnedDock.posRaf = 0;
       syncPinnedStudioDockPosition();
-    }
+    };
+    pinnedDock.posRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 16);
   }
 
   function trackDockTransition(durationMs = 620) {
@@ -2290,7 +2363,7 @@
     pinnedDock.toolbarCollapsed = Boolean(pinnedDock.collapsed && useToolbarCollapsed);
     const activeWidth = pinnedDock.collapsed
       ? (useToolbarCollapsed ? 0 : DOCK_COLLAPSED_WIDTH)
-      : clampPinnedDockWidth(pinnedDock.width, splitW, pinnedDock.soloMode);
+      : renderedDockWidth(splitW);
 
     const wasOpen = pinnedDock.splitEl.getAttribute?.('data-ag-cs-dock-open') === '1';
     const wasSolo = pinnedDock.splitEl.getAttribute?.('data-ag-cs-dock-solo') === '1';
@@ -2394,19 +2467,19 @@
       ev.preventDefault?.();
       ev.stopPropagation?.();
       const startX = Number(ev.clientX || 0);
-      const startW = pinnedDock.width;
-      const splitRect = typeof pinnedDock.splitEl?.getBoundingClientRect === 'function'
-        ? pinnedDock.splitEl.getBoundingClientRect()
-        : null;
-      const splitW = splitRect?.width || 0;
+      const splitWidth = () => pinnedDock.splitEl?.getBoundingClientRect?.().width;
+      const startW = renderedDockWidth(splitWidth());
+      let moved = false;
       pinnedDock.dragging = true;
       document.documentElement?.setAttribute('data-ag-cs-dock-dragging', '1');
 
       pinnedDock.dragMove = (moveEv) => {
         if (!pinnedDock.dragging) return;
         const delta = startX - Number(moveEv.clientX || 0);
-        const nextW = clampPinnedDockWidth(startW + delta, splitW, pinnedDock.soloMode);
-        if (nextW !== pinnedDock.width) {
+        const splitW = splitWidth();
+        const nextW = renderedDockWidth(splitW, startW + delta);
+        if (nextW !== renderedDockWidth(splitW) && nextW >= DOCK_FALLBACK_MIN) {
+          moved = true;
           pinnedDock.width = nextW;
           pinnedDock.splitEl?.style?.setProperty?.('--ag-cs-dock-w', `${nextW}px`);
         }
@@ -2415,7 +2488,7 @@
       pinnedDock.dragUp = () => {
         stopDockDrag();
         try {
-          localStorage.setItem(DOCK_WIDTH_KEY, String(pinnedDock.width));
+          if (moved) localStorage.setItem(DOCK_WIDTH_KEY, String(pinnedDock.width));
         } catch {}
         syncPinnedStudioDockPosition();
         if (!pinnedDock.soloMode && !pinnedDock.auxMaximized) notifyHostAuxReposition();
@@ -2626,9 +2699,8 @@
       }
     }
 
-    const minRequiredWidth = expectedSoloMode ? DOCK_MIN_SOLO_SPLIT_WIDTH : DOCK_MIN_SPLIT_WIDTH;
     const splitRect = typeof split.getBoundingClientRect === 'function' ? split.getBoundingClientRect() : null;
-    if (home ? !(splitRect?.width >= minRequiredWidth) : splitRect && splitRect.width > 0 && splitRect.width < minRequiredWidth) {
+    if (tooNarrowForDock(splitRect?.width, expectedSoloMode, Boolean(home))) {
       teardownPinnedStudioDock();
       return;
     }

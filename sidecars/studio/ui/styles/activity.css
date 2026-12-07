@@ -19,6 +19,7 @@
       font-weight: 550;
     }
     .cd-live-list {
+      container: studio-activity / inline-size;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -40,12 +41,13 @@
       gap: 4px 6px;
       min-width: 0;
     }
+    :root { --studio-activity-title-slot: 135px; }
     .cd-live-left {
       display: flex;
       align-items: center;
       gap: 7px;
       min-width: 0;
-      flex: 1 1 135px;
+      flex: 1 1 var(--studio-activity-title-slot);
     }
     .cd-live-title {
       font-size: 12.5px;

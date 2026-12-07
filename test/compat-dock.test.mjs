@@ -259,6 +259,7 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
         const i = list.indexOf(fn);
         if (i >= 0) list.splice(i, 1);
       },
+      dispatch(type, ev = {}) { for (const fn of [...(listeners.get(type) || [])]) fn(ev); },
       click() {
         this.clicks++;
         for (const fn of listeners.get('click') || []) fn({ stopPropagation() {}, preventDefault() {} });
@@ -353,8 +354,15 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
     className: 'sidecar-overlay',
     rect: { left: 257, top: 30, width: 1664, height: 1002, right: 1921, bottom: 1032 },
   }));
-  const studioSlot = overlay.appendChild(makeEl('div', { attrs: { 'data-testid': 'sidecar-iframe-slot' } }));
-  studioSlot.appendChild(makeEl('iframe', { attrs: { src: 'https://agy-claude-studio--studio.local/' } }));
+  const origin = 'http://127.0.0.1:4332';
+  const src = origin + '/agy-claude-studio--studio/';
+  const studioSlot = overlay.appendChild(makeEl('div', { attrs: { 'data-testid': 'sidecar-iframe-slot',
+    'data-sidecar-id': 'agy-claude-studio/studio', 'data-sidecar-url': src } }));
+  const frame = studioSlot.appendChild(makeEl('iframe', { attrs: { src } }));
+  const posts = [];
+  frame.contentWindow = { postMessage: (msg, origin) => posts.push({ ...msg, origin }) };
+  const nativeSlotStyle = studioSlot.style;
+  for (const method of ['setProperty', 'removeProperty']) nativeSlotStyle[method] = () => assert.fail('React owns slot style');
 
   const docListeners = new Map();
   const doc = {
@@ -398,7 +406,8 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     matchMedia: () => ({ matches: false }),
     MutationObserver: class { observe() {} disconnect() {} },
-    ResizeObserver: class { observe() {} disconnect() {} },
+    URL,
+    ResizeObserver: class { constructor(cb) { this.cb = cb; } observe(el) { if (el === split) split.fireResize = this.cb; } disconnect() {} },
     addEventListener: (ev, fn) => {
       if (!winListeners.has(ev)) winListeners.set(ev, []);
       winListeners.get(ev).push(fn);
@@ -458,9 +467,55 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
     assert.equal(overlay.style.getPropertyValue('--ag-cs-dock-slot-width'), '310px');
     assert.equal(overlay.style.getPropertyValue('--ag-cs-dock-slot-height'), '900px');
 
+    const request = posts.find(msg => msg.type === 'ag-cs:request-dock-min-width');
+    assert.equal(request.origin, origin);
+    assert.ok(Number.isSafeInteger(request.requestId) && request.requestId > 0);
+    const send = (payload = {}, envelope = {}) => sandbox.dispatchEvent({
+      type: 'message', origin, source: frame.contentWindow, ...envelope,
+      data: { type: 'ag-cs:dock-min-width', requestId: request.requestId, minWidth: 338, ...payload },
+    });
+    const dockWidth = () => split.style.getPropertyValue('--ag-cs-dock-w');
+    const flush = () => new Promise(resolve => setTimeout(resolve, 16));
+    for (const bad of ['', 'null', '*', 'http://localhost:4332', origin + '/']) send({}, { origin: bad });
+    send({}, { source: {} });
+    send({ type: 'other' });
+    send({ requestId: request.requestId + 1 });
+    send({ extra: 1 });
+    for (const bad of [NaN, Infinity, -Infinity, null, false, '340', 0, -1]) send({ minWidth: bad });
+    await flush();
+    assert.equal(dockWidth(), '310px', 'wrong source, origin, generation, and payload cannot change width');
+    send({ minWidth: 337.3 });
+    assert.equal(dockWidth(), '310px', 'message handler does not synchronously lay out');
+    await flush();
+    assert.equal(dockWidth(), '338px');
+
+    const wide = split.getBoundingClientRect;
+    split.getBoundingClientRect = () => ({ ...wide(), width: 900 });
+    split.fireResize();
+    await flush();
+    assert.equal(dockWidth(), '252px', 'split-only resize yields the measured floor, reserving 648px');
+    split.getBoundingClientRect = wide;
+    split.fireResize();
+    await flush();
+    assert.equal(dockWidth(), '338px', 'wide split restores the measurement, not the squeezed width');
+    assert.equal(storage.has('agCsPinnedDockWidth'), false);
+
+    frame.dispatch('load'); // New document, same frame element and WindowProxy.
+    await flush();
+    const nextRequest = posts.filter(m => m.type === 'ag-cs:request-dock-min-width').at(-1);
+    assert.notEqual(nextRequest.requestId, request.requestId);
+    assert.equal(nextRequest.origin, origin);
+    send({ minWidth: 340 }); // Queued report for the previous document.
+    await flush();
+    assert.equal(dockWidth(), '310px');
+    send({ requestId: nextRequest.requestId, minWidth: 327 });
+    await flush();
+    assert.equal(dockWidth(), '327px');
+
     // 2. Collapsing dock shrinks to 28px rail, notifies host aux layout to shift cleanly, releases docked slot, and marks slot hidden
     const resizeBeforeCollapse = hostResizeCount;
     sandbox.window.__agClaudeStudio.setPinnedDockCollapsed(true);
+    assert.ok(posts.some(m => m.type === 'ag-cs:release-dock-min-width' && m.requestId === nextRequest.requestId && m.origin === origin));
     assert.equal(dockEl.classList.contains('is-collapsed'), true);
     assert.equal(split.style.getPropertyValue('--ag-cs-dock-w'), '28px');
     assert.equal(studioSlot.hasAttribute('data-ag-cs-docked-slot'), false);
@@ -621,6 +676,18 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
     assert.equal(dockEl.classList.contains('is-toolbar-collapsed'), false);
     assert.equal(titlebarToolbar.querySelector('.ag-cs-dock-toolbar-btn'), null, 'Removes toolbar sparkle button once expanded');
 
+    // A native split drag can cross the Dock threshold without a window event.
+    split.getBoundingClientRect = () => ({ ...wide(), width: 559 });
+    split.fireResize();
+    await flush();
+    assert.equal(split.querySelector('.ag-cs-pinned-dock'), null);
+    assert.equal(studioSlot.hasAttribute('data-ag-cs-docked-slot'), false);
+    assert.equal(split.hasAttribute('data-ag-cs-dock-solo'), false);
+    assert.equal(split.style.getPropertyValue('--ag-cs-dock-w'), '');
+    split.getBoundingClientRect = wide;
+    sandbox.dispatchEvent({ type: 'resize' });
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1');
+
     // 6. REMOVE_EXPRESSION tears everything down cleanly including solo/aux-max/hidden attrs and toolbar button
     chatCol.setAttribute('data-split-overlaid', 'true');
     sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', pinnedToolbarPlugins: [] });
@@ -629,6 +696,8 @@ test('persistent Claude Studio dock stays pinned across Studio tab / closed aux 
     assert.equal(studioSlot.getAttribute('data-ag-cs-dock-hidden'), '1');
     assert.ok(titlebarToolbar.querySelector('.ag-cs-dock-toolbar-btn'), 'Toolbar button mounted before remove');
     vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
+    assert.equal(winListeners.get('message').length, 0, 'both width and theme listeners removed');
+    assert.equal(split.style.getPropertyValue('--ag-cs-dock-w'), '');
     assert.equal(split.querySelector('.ag-cs-pinned-dock'), null);
     assert.equal(titlebarToolbar.querySelector('.ag-cs-dock-toolbar-btn'), null, 'REMOVE_EXPRESSION removes toolbar sparkle button');
     assert.equal(split.hasAttribute('data-ag-cs-dock-open'), false);

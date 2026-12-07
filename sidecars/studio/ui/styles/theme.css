@@ -427,11 +427,12 @@
     :root[data-sidebar-glass-clarity="high"] .section-chevron {
       opacity: 0.92;
     }
+    :root { --studio-comfort-gutter: 16px; }
     .studio-shell {
       width: 100%;
       max-width: 680px;
       margin: 0 auto;
-      padding: 14px 16px 28px;
+      padding: 14px var(--studio-comfort-gutter) 28px;
       min-height: 100vh;
     }
 

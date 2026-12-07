@@ -72,6 +72,7 @@
 
   // Self-contained: cdp.js embeds this same sweep when no live controller survives.
   function clearRuntimeDom() {
+    try { globalThis[Symbol.for('ag-cs.dock-width-cleanup')]?.(); } catch {}
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
@@ -108,6 +109,7 @@
       el.removeAttribute('data-ag-cs-fork-tip-owned');
     });
     document.querySelectorAll('[data-ag-cs-docked-slot], [data-ag-cs-dock-hidden]').forEach(slot => {
+      if (slot.parentElement?.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
       for (const edge of ['left', 'top', 'width', 'height']) {
         slot.parentElement?.style?.removeProperty?.('--ag-cs-dock-slot-' + edge);
       }

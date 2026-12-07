@@ -28,6 +28,7 @@ export const STUDIO_SCRIPT_PARTS = Object.freeze([
   'ui/scripts/live-tasks.js',
   'ui/scripts/scripts.js',
   'ui/scripts/inspector.js',
+  'ui/scripts/dock-width.js',
 ]);
 
 const STYLE_MARKER_RE = /^    \/\* __STUDIO_STYLES__ \*\/\r?\n/gm;
