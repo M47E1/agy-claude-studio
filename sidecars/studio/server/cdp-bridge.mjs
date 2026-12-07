@@ -101,21 +101,18 @@ function clearSideQuestionsCache() {
 
 async function queryHostSideQuestionsUncached(reqId, cdpClient) {
   const candidates = await collectSortedCdpCandidates(cdpClient, reqId);
-  let fallback = { ok: false, conversationId: reqId, items: [] };
+  const fallback = { ok: false, conversationId: reqId, items: [] };
   for (const { page: p } of candidates) {
     let sess = null;
     try {
       sess = await cdpClient.CdpSession.connect(p.webSocketDebuggerUrl);
-      const expr = `(() => { const api = window.__agClaudeStudio || window.__agClaudeStyle; return (api && typeof api.getSideQuestionsState === "function") ? api.getSideQuestionsState(${JSON.stringify(reqId)}) : null; })()`;
+      // With no requested ID, side-question count and CDP enumeration order
+      // say nothing about which host window the user is viewing.
+      const requireFocus = !reqId && candidates.length > 1;
+      const expr = `(() => { if (${requireFocus} && !document.hasFocus()) return null; const api = window.__agClaudeStudio || window.__agClaudeStyle; return (api && typeof api.getSideQuestionsState === "function") ? api.getSideQuestionsState(${JSON.stringify(reqId)}) : null; })()`;
       const res = await sess.evaluate(expr, false);
-      if (res && res.ok && res.owned !== false) {
-        if (!reqId) {
-          if (Array.isArray(res.items) && res.items.length > 0) return res;
-          if (!fallback.ok && res.conversationId) fallback = res;
-        } else if (res.conversationId === reqId) {
-          return res;
-        }
-      }
+      if (res?.ok && res.owned !== false &&
+          (reqId ? res.conversationId === reqId : res.conversationId || res.unbound === true)) return res;
     } catch {
       // try next target
     } finally {
@@ -137,7 +134,7 @@ async function queryHostSideQuestions(
   const now = Date.now();
   if (!forceRefresh) {
     const cached = sideQuestionsCache.get(reqId);
-    if (cached && now < cached.expiresAt) {
+    if (reqId && cached && now < cached.expiresAt) {
       return cached.value;
     }
     const pending = sideQuestionsInFlight.get(reqId);
@@ -146,7 +143,7 @@ async function queryHostSideQuestions(
   const gen = sideQuestionsCacheGen;
   const job = queryHostSideQuestionsUncached(reqId, cdpClient)
     .then((res) => {
-      if (gen === sideQuestionsCacheGen) {
+      if (reqId && gen === sideQuestionsCacheGen) {
         if (sideQuestionsCache.size >= 24) sideQuestionsCache.clear();
         sideQuestionsCache.set(reqId, { value: res, expiresAt: Date.now() + Number(cacheTtlMs) });
       }
@@ -199,31 +196,35 @@ async function openSideQuestionInHost(data = {}, { cdpClient = cdp } = {}) {
   return lastResult;
 }
 
-async function getLiveTasksCdpFallback() {
-  const ports = cdp.readActivePorts();
+async function getLiveTasksCdpFallback(cdpClient = cdp) {
+  const ports = cdpClient.readActivePorts();
   for (const port of ports) {
     let pages = [];
     try {
-      pages = await cdp.listPages(port);
+      pages = await cdpClient.listPages(port);
     } catch {
       continue;
     }
     for (const p of pages) {
-      if (!p?.webSocketDebuggerUrl || !cdp.isAntigravityPageTarget(p)) continue;
+      if (!p?.webSocketDebuggerUrl || !cdpClient.isAntigravityPageTarget(p)) continue;
       let sess = null;
       try {
-        sess = await cdp.CdpSession.connect(p.webSocketDebuggerUrl);
+        sess = await cdpClient.CdpSession.connect(p.webSocketDebuggerUrl);
         const snap = await sess.evaluate(
           `(() => {
             const title = (document.title || '').replace(/\\s*-\\s*Antigravity$/i, '').trim() || 'Antigravity';
             const stopBtn = document.querySelector('.surface-composer-card button[aria-label*="取消"], .surface-composer-card button[aria-label*="Cancel"], .surface-composer-card button[aria-label*="Stop"]');
             const isRunning = Boolean(stopBtn && stopBtn.offsetParent !== null);
             const rows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]')).slice(0, 5).map((r, i) => {
-              const txt = (r.textContent || '').trim().split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
+              // As in the host's forked-title UI, read the title span, never the row's flattened
+              // text (which joins sibling shortcut and age labels with no intervening whitespace).
+              const label = r.querySelector('[data-testid="conversation-title"]') || r.querySelector('span.truncate');
+              const timeLabel = r.querySelector('time')?.textContent.trim() || '';
               const spinning = Boolean(r.querySelector('.animate-spin, [data-running="true"], svg.animate-spin'));
               return {
                 id: 'dom_' + i,
-                title: txt[0] || 'Conversation',
+                title: label?.textContent.trim() || 'Conversation',
+                timeLabel,
                 runState: spinning ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
                 updateTime: null,
                 subagentCount: 0,

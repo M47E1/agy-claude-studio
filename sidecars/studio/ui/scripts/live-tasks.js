@@ -377,18 +377,21 @@
           right.appendChild(subBtn);
         }
 
-        const elapText = isRun
+        const elapsed = isRun
           ? formatStepElapsed(item.activity?.startedAt) || (item.stepCount > 0 ? c.liveStepShort(item.stepCount) : '')
           : formatRelTimeShort(item.updateTime, lang);
+        const elapText = elapsed || item.timeLabel;
         if (elapText) {
           const elap = document.createElement('span');
           elap.className = 'cd-live-elapsed';
           elap.textContent = elapText;
+          elap.title = elapText;
+          if (subList.length) right.append(' ');
           right.appendChild(elap);
         }
 
-        top.appendChild(left);
-        top.appendChild(right);
+        // Keep copied/read-aloud labels separate too: a flex gap alone is not text.
+        top.append(left, ' ', right);
         wrap.appendChild(top);
 
         if (isRun) {
@@ -577,7 +580,7 @@
         row.type = 'button';
         row.className = 'cd-btw-row is-empty-entry';
         row.title = c.btwStartTip;
-        row.disabled = isConversationUnbound;
+        row.disabled = isConversationUnbound || !convoId;
 
         const left = document.createElement('span');
         left.className = 'cd-btw-row-left';

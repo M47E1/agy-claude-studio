@@ -60,7 +60,9 @@
       chatSelectionVersion += 1;
       closeEnvPopover();
       hideBranchTooltip();
-      inspectorState = null;
+      // The first host binding can confirm the same conversation already
+      // resolved by CDP. Do not tear down that valid snapshot.
+      if (nextUnbound || inspectorState?.conversationId !== nextCid) inspectorState = null;
       renderConversationInspector();
       liveTasksState = {
         ...liveTasksState,
@@ -72,6 +74,7 @@
     });
 
     let inspectorState = null;
+    let lastInspectorRender = '';
     const inspectorExpanded = { mcp: false, skills: false, connectors: false };
 
     function getInspectorCopy(lang) {
@@ -548,10 +551,33 @@
       pop.style.top = `${Math.round(top)}px`;
     }
 
+    // Project only what the inspector renders, in a fixed order. Wall-clock
+    // checks, summary revisions and object key insertion order are not UI.
+    function inspectorRenderKey(data, lang, pending, contextPending) {
+      const env = data?.environment || {};
+      const ctx = data?.context || {};
+      return JSON.stringify([
+        lang, pending, contextPending, data?.conversationId, inspectorExpanded,
+        env.workspaceName, env.parentPath, env.fullPath, env.branch, env.isWorktree, env.inferredRecent,
+        env.worktreePath, env.repoWebUrl, env.platform, env.isGitHub,
+        env.worktrees?.map(w => [w.path, w.branch, w.active, w.inferredRecent, w.relPath, w.name]),
+        ctx.available, ctx.modelName, ctx.usedTokens, ctx.maxTokens, ctx.usedPct, ctx.freeTokens, ctx.freePct,
+        ctx.segments?.map(s => [s.key, s.tokens, s.pct]),
+        data?.mcpTools?.map(t => [t.name, t.server]),
+        data?.skills?.map(s => s.name), data?.rules?.map(r => r.name),
+        data?.connectors?.map(c => [c.name, c.toolCount]),
+      ]);
+    }
+
     function renderConversationInspector() {
       const lang = currentConfig?.language || 'zh-CN';
-      const ic = getInspectorCopy(lang);
       const data = inspectorState;
+      const pending = !data && !isConversationUnbound;
+      const contextPending = !isConversationUnbound && !data?.unbound && !data?.contextEmpty && !data?.context?.available;
+      const key = inspectorRenderKey(data, lang, pending, contextPending);
+      if (key === lastInspectorRender) return;
+      lastInspectorRender = key;
+      const ic = getInspectorCopy(lang);
 
       const setText = (id, val) => {
         const el = document.getElementById(id);
@@ -699,14 +725,14 @@
         }
       } else {
         if (pctEl) pctEl.textContent = '—';
-        if (ratioEl) ratioEl.textContent = ic.noContext;
+        if (ratioEl) ratioEl.textContent = contextPending ? '…' : ic.noContext;
         if (barEl) barEl.innerHTML = '';
         if (rowsEl) rowsEl.innerHTML = '';
       }
 
       // Expandable MCP tools list
       const mcpTools = Array.isArray(data?.mcpTools) ? data.mcpTools : [];
-      setText('cd-mcp-count', String(mcpTools.length));
+      setText('cd-mcp-count', pending ? '…' : String(mcpTools.length));
       const mcpBtn = document.getElementById('cd-mcp-toggle');
       const mcpList = document.getElementById('cd-mcp-list');
       if (mcpBtn && mcpList) {
@@ -740,7 +766,7 @@
       // Expandable Skills & Rules list
       const skills = Array.isArray(data?.skills) ? data.skills : [];
       const rules = Array.isArray(data?.rules) ? data.rules : [];
-      setText('cd-skills-count', String(skills.length + rules.length));
+      setText('cd-skills-count', pending ? '…' : String(skills.length + rules.length));
       const skBtn = document.getElementById('cd-skills-toggle');
       const skList = document.getElementById('cd-skills-list');
       if (skBtn && skList) {
@@ -786,7 +812,7 @@
 
       // Connectors
       const connectors = Array.isArray(data?.connectors) ? data.connectors : [];
-      setText('cd-conn-count', ic.connectedCount(connectors.length));
+      setText('cd-conn-count', pending ? '…' : ic.connectedCount(connectors.length));
       const connBtn = document.getElementById('cd-conn-toggle');
       const connList = document.getElementById('cd-conn-list');
       if (connBtn && connList) {
@@ -845,12 +871,34 @@
       };
     }
 
+    function acceptInspectorSnapshot(data) {
+      const id = data.conversationId || '';
+      if (isConversationUnbound || (activeConversationId && id !== activeConversationId)) return;
+      const previous = inspectorState;
+      if (previous?.conversationId && !id && !data.unbound) return; // foreground lookup temporarily unavailable
+      if (id && previous?.conversationId === id) {
+        if (data.available === false) return;
+        // The index can omit the workspace even when other sections succeed.
+        // An explicit [] workspace list is authoritative; a missing field isn't.
+        if (data.workspaceKnown === false && previous.environment?.fullPath) {
+          const workspaceRules = previous.rules?.filter(rule => rule.scope === 'workspace') || [];
+          data = { ...data, environment: previous.environment,
+            rules: data.rules ? [...data.rules.filter(rule => rule.scope !== 'workspace'), ...workspaceRules] : previous.rules };
+        }
+        if (previous.context?.available && !(data.context?.available && data.context.maxTokens > 0) && !data.contextEmpty) {
+          data = { ...data, context: previous.context };
+        }
+        data = { ...previous, ...data }; // Other omitted sections are not a request to clear them.
+      } else if (previous?.conversationId) {
+        closeEnvPopover();
+        hideBranchTooltip();
+      }
+      inspectorState = data;
+      renderConversationInspector();
+    }
+
     const loadConversationInspector = createChatLoader('/api/conversation-inspector',
-      () => ({ conversationId: activeConversationId }),
-      (data) => {
-        inspectorState = data;
-        renderConversationInspector();
-      }, true);
+      () => ({ conversationId: activeConversationId }), acceptInspectorSnapshot, true);
 
     document.getElementById('btn-inspector-refresh')?.addEventListener('click', refreshChatData);
     document.getElementById('cd-env-ws-row')?.addEventListener('click', (e) => {

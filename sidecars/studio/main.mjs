@@ -125,7 +125,7 @@ async function startStudioSidecar() {
   } catch {}
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app = new SidecarApp();
-  app.page('/', () => new Response(readStudioHtml(), {
+  app.page('/', () => new Response(readStudioHtml(cdp.readConfig().palette), {
     status: 200,
     contentType: 'text/html; charset=utf-8',
     headers: NO_STORE_HEADERS,

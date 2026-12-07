@@ -703,9 +703,8 @@ async function getLiveTasksApi({
   }
 
   const sideQMatchesReq = !isUnbound && (!reqConvoId || !sideQ?.conversationId || sideQ.conversationId === reqConvoId);
-  const activeConvoId = isUnbound
-    ? ''
-    : reqConvoId || sideQ?.conversationId || running.find((r) => !r.isSideQuestion)?.id || recent[0]?.id || '';
+  // Activity is global; a running or recent task is not evidence that its chat is being viewed.
+  const activeConvoId = isUnbound ? '' : reqConvoId || sideQ?.conversationId || '';
   const mergedSideQuestions = isUnbound
     ? []
     : mergeSideQuestionItems(sideQMatchesReq ? sideQ?.items : [], activeConvoId, summaries);
