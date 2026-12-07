@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -72,6 +73,58 @@ test('scripts-core parses args, CRUDs entries in scripts.json, and executes scri
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('CDP activity reads the title and time separately, never parsing shortcuts out of a user title', async () => {
+  const { getLiveTasksCdpFallback } = await import('../sidecars/studio/server/cdp-bridge.mjs');
+  const row = (title) => ({
+    textContent: (title || '') + 'Ctrl+11分钟', // textContent inserts no delimiter between adjacent spans.
+    querySelector: (selector) => selector === 'span.truncate' && title ? { textContent: title }
+      : selector === 'time' ? { textContent: '1分钟' } : null,
+  });
+  const literalTitle = 'Document <kbd>Ctrl+1</kbd> in 11分钟';
+  const document = {
+    querySelector: () => null,
+    querySelectorAll: () => [row('build'), row(literalTitle), row(null)],
+  };
+  const snap = await getLiveTasksCdpFallback({
+    readActivePorts: () => [1],
+    listPages: () => [{ webSocketDebuggerUrl: 'fixture' }],
+    isAntigravityPageTarget: () => true,
+    CdpSession: { connect: () => ({ evaluate: (expr) => vm.runInNewContext(expr, { document }), close() {} }) },
+  });
+  assert.equal(snap.available, true);
+  assert.equal(snap.recent[0].title, 'build');
+  assert.equal(snap.recent[0].timeLabel, '1分钟');
+  assert.equal(snap.recent[1].title, literalTitle);
+  assert.equal(snap.recent[2].title, 'Conversation', 'unrecognized host markup must not leak row chrome');
+});
+
+test('activity renders a literal title and its time as separate, copyable text', () => {
+  function element() {
+    return {
+      parts: [],
+      append(...nodes) { this.parts.push(...nodes); },
+      appendChild(node) { this.parts.push(node); },
+      set textContent(text) { this.parts = [text]; },
+      get textContent() { return this.parts.map(p => typeof p === 'string' ? p : p.textContent).join(''); },
+    };
+  }
+  const list = element();
+  const ui = fs.readFileSync(new URL('../sidecars/studio/ui/scripts/live-tasks.js', import.meta.url), 'utf8');
+  const title = '<b>Ctrl+1</b> ' + 'very long title '.repeat(12).trim();
+  const document = { createElement: element, getElementById: (id) => id === 'live-tasks-list' ? list : null };
+  vm.runInNewContext(ui + '\nliveTasksState = data; renderLiveTasksCard();', {
+    document, createChatLoader() {}, currentConfig: { language: 'zh-CN' },
+    activeConversationId: '', isConversationUnbound: false, data: { available: true, recent: [{ title, timeLabel: '1分钟' }] },
+  });
+  const top = list.parts[0].parts[0];
+  const label = top.parts[0].parts[1];
+  assert.equal(label.className, 'cd-live-title');
+  assert.equal(label.textContent, title);
+  assert.equal(label.title, title, 'the full title stays accessible behind CSS ellipsis');
+  assert.equal(top.parts.at(-1).parts[0].className, 'cd-live-elapsed');
+  assert.equal(top.textContent, title + ' 1分钟');
 });
 
 test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectorySteps for step activity details', async () => {
@@ -160,6 +213,7 @@ test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectoryS
   assert.equal(res.source, 'conversation_service');
   assert.equal(res.running.length, 1);
   assert.equal(res.running[0].title, 'Refactor Studio Sidecar');
+  assert.equal(res.sideQuestionConvoId, '', 'global activity does not identify the viewed conversation');
   assert.equal(res.running[0].subagentCount, 2);
   assert.equal(res.running[0].activeSubagentCount, 1);
   assert.equal(res.running[0].stepCount, 250);
@@ -658,7 +712,7 @@ function sidecarPollFixture(t) {
     GetCascadeTrajectorySteps: () => ({
       steps: [{ type: 'CORTEX_STEP_TYPE_VIEW_FILE', status: 'CORTEX_STEP_STATUS_RUNNING', viewFile: { absolutePathUri: 'file:///src/a.js' } }],
     }),
-    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ chatModel: { usage: { inputTokens: 12 } } }] }),
+    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ stepIndices: [summary.stepCount - 1], chatModel: { usage: { inputTokens: 12 } } }] }),
   };
   const fetchFn = async (url, init) => {
     const method = url.split('/').pop();
@@ -804,4 +858,198 @@ test('sidecar polling never pins missing versions or an empty child list', async
   await inspect();
   await inspect();
   assert.equal(count('GetCascadeTrajectoryGeneratorMetadata'), 2, 'no summary for requested id: retry instead of caching');
+});
+
+test('Sidecar inspector drops pre-compact tokens and groups when an exact tail checkpoint is observed', async (t) => {
+  const { calls, count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 50;
+  const old = {
+    stepIndices: [49],
+    chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      maxContextTokens: 512000, estimatedTokensUsed: 211000,
+      tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 12000 }] },
+    } } },
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 211000);
+  assert.equal(count('GetCascadeTrajectorySteps'), 0, 'no unread tail is requested after an exactly measured step');
+
+  summary.stepCount = 51;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', checkpoint: {} }] });
+  t.mock.timers.tick(6000);
+  let context = (await inspect()).context;
+  assert.equal(context.available, true);
+  assert.equal(context.usedTokens, 0);
+  assert.equal(context.maxTokens, 512000);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 50);
+  await inspect();
+  assert.equal(count('GetCascadeTrajectorySteps'), 1, 'read cache covers unchanged polls');
+
+  summary.stepCount = 52;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [
+    { step: { case: 'checkpoint' }, metadata: { sourceTrajectoryStepInfo: { stepIndex: 50 } } },
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { text: 'next question' } },
+  ] });
+  t.mock.timers.tick(6000);
+  assert.equal((await inspect()).context.usedTokens, 0, 'pending input never restores the old measured total');
+
+  summary.stepCount = 53;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [52], chatModel: { usage: { inputTokens: 300, outputTokens: 40 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 340);
+  assert.equal(context.maxTokens, 512000, 'usage-only call retains known context capacity');
+  assert.deepEqual(context.segments.map(({ key }) => key), ['messages'], 'no old groups after a usage-only call');
+
+  summary.stepCount = 54;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [53], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      estimatedTokensUsed: 400, maxContextTokens: 256000,
+    } } } },
+  ] });
+  t.mock.timers.tick(6000);
+  const previousTailCalls = count('GetCascadeTrajectorySteps');
+  assert.equal((await inspect()).context.usedTokens, 400);
+  assert.equal(count('GetCascadeTrajectorySteps'), previousTailCalls, 'fresh exact breakdown bypasses the tail');
+
+  // A probe that fails on a later revision must not bring a *known* pre-compact
+  // snapshot back even if the old record is the only generator returned.
+  summary.stepCount = 130;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => { throw new Error('temporary tail read failure'); };
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 0);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 66);
+});
+
+test('Sidecar does not publish a pre-compact snapshot across an unverified long gap', async (t) => {
+  const { count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 140;
+  const old = { stepIndices: [49], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+    tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 9000 }] },
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.ok(stepOffset === 76 || stepOffset === 77);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_USER_INPUT' }] };
+  };
+  let result = (await inspect()).context;
+  assert.equal(result.available, false, 'the old aggregate does not prove the unread gap lacked a checkpoint');
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  summary.stepCount = 141;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  result = (await inspect()).context;
+  assert.equal(result.available, true);
+  assert.equal(result.usedTokens, 390, 'an unindexed model call can name the post-compact checkpoint');
+  assert.equal(result.maxTokens, 512000);
+  assert.deepEqual(result.segments.map(({ key }) => key), ['messages']);
+});
+
+test('Sidecar uses explicit checkpoint metadata when generator rows have no step indices', () => {
+  const old = { chatModel: { chatStartMetadata: { checkpointIndex: 10, contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+  } } } };
+  const fresh = { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old], { checkpointStep: 50 }).usedTokens, 0);
+  const context = studioMain.extractContextBreakdownFromGm([old, fresh]);
+  assert.equal(context.usedTokens, 390);
+  assert.equal(context.maxTokens, 512000);
+
+  const repeated = { stepIndices: [53], chatModel: {
+    usage: { inputTokens: 470 }, chatStartMetadata: old.chatModel.chatStartMetadata,
+  } };
+  const afterRepeat = studioMain.extractContextBreakdownFromGm([old, repeated], { checkpointStep: 50 });
+  assert.equal(afterRepeat.usedTokens, 470, 'new usage survives a repeated old context window');
+  assert.equal(afterRepeat.maxTokens, 512000);
+});
+
+
+test('indexless GM verifies the bounded tail and repeated failures retain a known checkpoint for retry', async (t) => {
+  const { calls, data, inspect, summary } = sidecarPollFixture(t);
+  const old = { chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 88000,
+  } } } };
+  summary.stepCount = 2;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{}, { type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  let context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+  assert.equal(calls.findLast(c => c.method === 'GetCascadeTrajectorySteps').body.stepOffset, 0);
+  summary.stepCount = 3;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => { throw new Error('unavailable'); };
+  for (let i = 0; i < 2; i++) {
+    context = (await inspect()).context;
+    assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+    t.mock.timers.tick(1001);
+  }
+  data.GetCascadeTrajectorySteps = () => { throw new Error('tail unavailable'); };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.deepEqual([(await inspect()).context.usedTokens, (await inspect()).context.maxTokens], [0, 512000]);
+});
+
+test('a later indexed call cannot revive a repeated unanchored chat-start window', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  const header = { checkpointIndex: -1, contextWindowMetadata: {
+    maxContextTokens: 300000, estimatedTokensUsed: 88000, tokenBreakdown: { groups: [
+      { type: 7, name: 'Chat', numTokens: 88000, children: [{ name: '0: VIEW_FILE', numTokens: 88000 }] },
+    ] },
+  } };
+  summary.stepCount = 4;
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.equal(stepOffset, 1);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }, {}, {}] };
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [0], chatModel: { chatStartMetadata: header } },
+    { stepIndices: [3], chatModel: { chatStartMetadata: header, usage: { inputTokens: 900, outputTokens: 10 } } },
+  ] });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [910, 300000]);
+  assert.deepEqual(context.segments.map(s => [s.key, s.tokens, s.childCount]), [['messages', 910, 0]]);
+});
+
+
+test('a newly confirmed checkpoint resets cached context even before the first new GM measurement', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 1;
+  const old = { stepIndices: [0], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    estimatedTokensUsed: 88000, maxContextTokens: 512000,
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 88000);
+  summary.stepCount = 2;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  const next = await inspect();
+  assert.equal(next.contextEmpty, false);
+  assert.deepEqual([next.context.usedTokens, next.context.maxTokens, next.context.segments], [0, 512000, []]);
+  const shell = { chatModel: { chatStartMetadata: { checkpointIndex: 1, contextWindowMetadata: { maxContextTokens: 512000 } } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old, shell]).usedTokens, 0,
+    'a capacity-only shell cannot supply usage, but its explicit checkpoint is authoritative');
+});
+
+
+test('an old header checkpoint cannot discard a current billed call across a long unverified gap', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 100;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [99], chatModel: { usage: { inputTokens: 490, outputTokens: 10 }, chatStartMetadata: {
+      checkpointIndex: 10, contextWindowMetadata: { maxContextTokens: 10000, estimatedTokensUsed: 8800 },
+    } } },
+  ] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: Array.from({ length: 64 }, () => ({})) });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.available, context.usedTokens, context.maxTokens], [true, 500, 10000]);
 });

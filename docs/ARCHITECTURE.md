@@ -11,7 +11,7 @@
 Claude Studio 采用**零构建、零外部 npm 运行时依赖**架构（Node.js `>= 22`），核心分为四条协作链路：
 
 1. **宿主守护与 CDP 注入链路**：Antigravity 原生 MCP 宿主（`plugin/mcp-host.js`）维持单实例守护，由 `src/cdp.js` 按清单实时拼接渲染层 JS / CSS 并通过本地 CDP 注入 Antigravity 渲染进程。
-2. **Sidecar 三栏控制室链路**：`sidecars/studio/main.mjs` 注册 HTTP API 并通过 `sidecars/studio/server/html-bundle.mjs` 将 `ui/` 碎片动态拼接为单次响应 HTML 提供给 `sidecar_sdk`；配置变更写入 `plugin_data` 后经 `cdp-bridge.mjs` 触发渲染进程热刷新。
+2. **Sidecar 三栏控制室链路**：`sidecars/studio/main.mjs` 注册 HTTP API 并通过 `sidecars/studio/server/html-bundle.mjs` 将 `ui/` 碎片动态拼接为单次响应 HTML 提供给 `sidecar_sdk`。首帧只注入经过白名单验证的配色名，运行时宿主主题由窗口桥接同步；对话检查器绑定可确认的前台会话，不以后台运行状态代替选择。配置变更写入 `plugin_data` 后经 `cdp-bridge.mjs` 触发渲染进程热刷新。
 3. **升级兼容过渡链路**：已运行中的旧版 `main.mjs` 在插件热更新后、宿主重启前仍直接读取 `sidecars/studio/index.html`，该文件作为零 JS 静态双语重启过渡页兜底，重启后由新版 `main.mjs` 恢复完整控制室。
 4. **外围扩展链路**：Stop Hook 手机推送（`hooks.json` → `scripts/notify-stop.mjs`）、内置技能（`skills/studio-*`）、多语种词库（`locales/`）与 Windows C# 5 安装器（`installer/`）。
 
@@ -229,6 +229,7 @@ flowchart TD
   - `sidecars/studio/ui/scripts/live-tasks.js` — 对话活跃任务轮询与展示。
   - `sidecars/studio/ui/scripts/scripts.js` — 本地脚本工具箱增删改、运行与发送结果到对话。
   - `sidecars/studio/ui/scripts/inspector.js` — 对话上下文与工作区文件检查器交互。
+  - `sidecars/studio/ui/scripts/dock-width.js` — Dock 仅在绑定后测量独立的静态本地化骨架，并通过严格校验父窗口和来源的消息通道上报 CSS 像素宽度；原生窄栏仍使用 CSS 回退。
 
 ### 3.7 测试夹具与卫生门禁 (`test/`)
 

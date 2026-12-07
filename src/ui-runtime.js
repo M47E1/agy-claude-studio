@@ -72,6 +72,7 @@
 
   // Self-contained: cdp.js embeds this same sweep when no live controller survives.
   function clearRuntimeDom() {
+    try { globalThis[Symbol.for('ag-cs.dock-width-cleanup')]?.(); } catch {}
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
@@ -108,12 +109,15 @@
       el.removeAttribute('data-ag-cs-fork-tip-owned');
     });
     document.querySelectorAll('[data-ag-cs-docked-slot], [data-ag-cs-dock-hidden]').forEach(slot => {
+      if (slot.parentElement?.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
       for (const edge of ['left', 'top', 'width', 'height']) {
         slot.parentElement?.style?.removeProperty?.('--ag-cs-dock-slot-' + edge);
       }
     });
     const stripHost = el => {
       strip(el);
+      // React owns the slot's inline style. Only the parent holds our overlay variables.
+      if (el.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
       for (const prop of ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut',
         '--ag-cs-dock-w', '--ag-cs-dock-solo-pr', '--ag-cs-dock-inset-top', '--ag-cs-split-w',
         '--ag-cs-dock-slot-left', '--ag-cs-dock-slot-top', '--ag-cs-dock-slot-width', '--ag-cs-dock-slot-height',
@@ -283,7 +287,7 @@
     cancelAnimationFrame, snapshotWaiters, getLang, uiText, cleanupLegacyAuroraArtifacts,
     invalidateEffortCutCache, cancelPendingEffortBadgeRaf, isEffortSliderEnabled,
     syncWindowsTitleBarOverlay, onWindowFocusTitleBar, applyRootAttrs, sameCascadeId,
-    ensureHooks, unwatchAllAgentStateProviders, resolveCascadeId, usageRecords,
+    ensureHooks, unwatchAllAgentStateProviders, resolveCascadeId, usageRecords, findHomeRoot, findHomeGreeting,
     refreshUsageRollup, syncGreeting, restoreGreetings, unmountPanelSeat, renderHomePanel,
     motionReduced, unmountRipple, syncRipple, activeTrajCache, resolveCardConvoData,
     closeContextPopover, formatCompactK, clearQuotaFeedback, getQuotaManualCooldown,
@@ -461,40 +465,41 @@
     }
   }
 
-  function syncHomeSheetAttr() {
+  function syncHomeSheetAttr(home) {
     const nextSheets = new Set();
     const nextCrabTips = new Set();
     const needHomeSheet = getEffectivePalette() !== 'host' || cfg.homeLayout !== 'off';
-    if (needHomeSheet && typeof document.querySelectorAll === 'function') {
-      const homes = document.querySelectorAll('.agy-home');
-      for (let i = 0; i < homes.length; i += 1) {
-        const home = homes[i];
-        const sheet = typeof home?.closest === 'function' ? home.closest('.agy-sheet') : null;
-        if (sheet) {
-          nextSheets.add(sheet);
-          if (sheet.getAttribute?.('data-ag-cs-home-sheet') !== '1') {
-            sheet.setAttribute('data-ag-cs-home-sheet', '1');
-          }
-          taggedHomeSheets.add(sheet);
+    if (needHomeSheet && home) {
+      const sheet = typeof home?.closest === 'function' ? home.closest('.agy-sheet') : null;
+      if (sheet) {
+        nextSheets.add(sheet);
+        if (sheet.getAttribute?.('data-ag-cs-home-sheet') !== '1') {
+          sheet.setAttribute('data-ag-cs-home-sheet', '1');
         }
-        if (cfg.homeLayout === 'studio' && home && typeof home.querySelector === 'function' && home.querySelector('.ag-cs-crab')) {
-          const homeChildren = Array.from(home.children || []);
-          for (let j = 0; j < homeChildren.length; j += 1) {
-            const wrap = homeChildren[j];
-            if (!wrap || wrap.tagName !== 'DIV' || wrap.classList?.contains?.('ag-cs-ripple-host')) continue;
-            const firstCol = wrap.firstElementChild;
-            if (!firstCol || firstCol.tagName !== 'DIV') continue;
-            const colChildren = Array.from(firstCol.children || []);
-            const hasPopulatedTips = colChildren.some(
-              (c) => c && c.tagName === 'DIV' && c.classList?.contains?.('mt-auto') && c.childElementCount > 0
-            );
-            if (hasPopulatedTips) {
-              nextCrabTips.add(firstCol);
-              if (firstCol.getAttribute?.('data-ag-cs-home-crab-tips') !== '1') {
-                firstCol.setAttribute('data-ag-cs-home-crab-tips', '1');
-              }
-              taggedHomeCrabTips.add(firstCol);
+        // Reuse only the ripple positioning and greeting rules on the fallback sheet;
+        // the legacy flex-column layout is not a verified part of that skeleton.
+        if (sheet === home && !home.classList?.contains?.('agy-home')) {
+          if (!sheet.hasAttribute('data-ag-cs-in-home')) sheet.setAttribute('data-ag-cs-in-home', '1');
+        } else if (sheet.hasAttribute('data-ag-cs-in-home')) sheet.removeAttribute('data-ag-cs-in-home');
+        taggedHomeSheets.add(sheet);
+      }
+      if (cfg.homeLayout === 'studio' && home.classList?.contains?.('agy-home') && home.querySelector('.ag-cs-crab')) {
+        const homeChildren = Array.from(home.children || []);
+        for (let j = 0; j < homeChildren.length; j += 1) {
+          const wrap = homeChildren[j];
+          if (!wrap || wrap.tagName !== 'DIV' || wrap.classList?.contains?.('ag-cs-ripple-host')) continue;
+          const firstCol = wrap.firstElementChild;
+          if (!firstCol || firstCol.tagName !== 'DIV') continue;
+          const colChildren = Array.from(firstCol.children || []);
+          const hasPopulatedTips = colChildren.some(
+            (c) => c && c.tagName === 'DIV' && c.classList?.contains?.('mt-auto') && c.childElementCount > 0
+          );
+          if (hasPopulatedTips) {
+            nextCrabTips.add(firstCol);
+            if (firstCol.getAttribute?.('data-ag-cs-home-crab-tips') !== '1') {
+              firstCol.setAttribute('data-ag-cs-home-crab-tips', '1');
             }
+            taggedHomeCrabTips.add(firstCol);
           }
         }
       }
@@ -503,6 +508,7 @@
       if (!sheet.isConnected || !nextSheets.has(sheet)) {
         try {
           sheet.removeAttribute('data-ag-cs-home-sheet');
+          sheet.removeAttribute('data-ag-cs-in-home');
         } catch {}
         taggedHomeSheets.delete(sheet);
       }
@@ -526,20 +532,21 @@
     applyRootAttrs();
     syncGeminiLoaderHosts();
     syncGlassSearchHosts();
-    syncHomeSheetAttr();
+    const home = findHomeRoot();
+    syncHomeSheetAttr(home);
     syncSidebarGlyphRows();
-    const inHero = Boolean(document.querySelector('.agy-home [data-testid="home-greeting"]'));
-    syncGreeting(inHero);
-    if (inHero && cfg.homeLayout === 'studio') {
+    const greeting = findHomeGreeting(home);
+    syncGreeting(Boolean(greeting), greeting);
+    if (greeting && cfg.homeLayout === 'studio') {
       renderHomePanel();
     } else {
       unmountPanelSeat();
     }
-    syncRipple();
+    syncRipple(home);
     syncQuotaAutoRetry();
     syncStreamStepVisuals();
     syncWorkedForSummaries();
-    syncComposers();
+    syncComposers(home);
     // A composer or its top bar may disappear in this very sync.
     closeDetachedHudOverlays();
     syncPinnedStudioDock();
@@ -616,8 +623,7 @@
         runtime.openPsDrawer._agCsRefreshContent();
       }
     }
-    const inHero = Boolean(document.querySelector('.agy-home'));
-    if (inHero && cfg.homeLayout === 'studio') {
+    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
       refreshUsageRollup(false);
     }
     scheduleSync();
@@ -1050,6 +1056,7 @@
     if (!m || m.type !== 'attributes') return false;
     const attr = m.attributeName;
     if (
+      attr !== 'src' && attr !== 'data-sidecar-id' && attr !== 'data-sidecar-url' &&
       attr !== 'data-aux-pane-open' &&
       attr !== 'data-active-tab-id' &&
       attr !== 'data-cascade-id' &&
@@ -1061,6 +1068,12 @@
     }
     const targetEl = m.target && typeof m.target.closest === 'function' ? m.target : m.target?.parentElement;
     if (!targetEl || typeof targetEl.closest !== 'function') return false;
+    if (attr === 'src') {
+      return targetEl.tagName === 'IFRAME' && Boolean(targetEl.closest('[data-testid="sidecar-iframe-slot"]'));
+    }
+    if (attr === 'data-sidecar-id' || attr === 'data-sidecar-url') {
+      return Boolean(targetEl.matches?.('[data-testid="sidecar-iframe-slot"]'));
+    }
     if (attr === 'data-split-transition') {
       return Boolean(targetEl.matches?.('[data-testid="aux-pane-split"]'));
     }
@@ -1102,9 +1115,16 @@
     return true;
   }
 
+  const VIEW_MARKERS = '.agy-sheet, .agy-home, [data-testid="home-greeting"], [data-testid="conversation-view"], [data-testid="agent-input-box"]';
+  function isViewVisibilityMutation(m) {
+    return (m.attributeName === 'hidden' || m.attributeName === 'aria-hidden' || m.attributeName === 'data-visible') &&
+      m.target?.matches?.(VIEW_MARKERS);
+  }
+
   function isTrackedHostClassMutation(m, targetEl) {
     if (m.attributeName !== 'class' || !targetEl || targetEl.nodeType !== 1) return false;
     const tag = String(targetEl.tagName || '').toLowerCase();
+    if (targetEl.matches?.('.agy-home, .agy-sheet, .surface-composer-card, .agy-composer-footer')) return true;
     if (tag === 'svg' && cfg.geminiLoader !== false) {
       if (
         targetEl.classList?.contains?.('animate-spin') ||
@@ -1142,7 +1162,7 @@
     }
     if (isOwnPluginNode(m.target)) return true;
     if (m.type === 'attributes' && m.target !== document.body && m.target !== document.documentElement) {
-      if (isDockStateAttrMutation(m)) return false;
+      if (isViewVisibilityMutation(m) || isDockStateAttrMutation(m)) return false;
       if (m.attributeName === 'disabled' && cfg.conversationFork !== false && targetEl?.tagName === 'FIELDSET') {
         return false;
       }
@@ -1266,6 +1286,10 @@
         shouldInvalidatePluginCache = true;
       }
       if (isDockStateAttrMutation(m)) {
+        if (m.attributeName === 'data-cascade-id' || isViewVisibilityMutation(m)) {
+          hasRelevant = true;
+          hasNonCharData = true;
+        }
         hasDockAttrOnly = true;
         if (m.attributeName === 'data-visible' || m.attributeName === 'data-aux-pane-open' || m.attributeName === 'data-active-tab-id') {
           invalidateEffortCutCache();
@@ -1523,7 +1547,7 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'disabled', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
+      attributeFilter: ['class', 'disabled', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition', 'data-sidecar-id', 'data-sidecar-url', 'src', 'hidden', 'aria-hidden'],
     });
     for (const [evName, handler] of DOC_LISTENERS) {
       document.addEventListener(evName, handler, true);
@@ -1541,10 +1565,11 @@
     pollTimer = setInterval(() => {
       if (runtime.destroyed || document.hidden) return;
       applyRootAttrs();
-      if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
+      const home = findHomeRoot();
+      if (home && cfg.homeLayout === 'studio') {
         refreshUsageRollup(false);
       }
-      if (document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
+      if (home || document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
         scheduleSync();
       } else if (
         (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
@@ -1557,7 +1582,7 @@
     ensureHooks(true);
     applyRootAttrs();
     runSync();
-    if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
+    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
       refreshUsageRollup(false);
     }
   }

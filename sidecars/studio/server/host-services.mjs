@@ -35,9 +35,10 @@ function createHostReadCache(limit) {
     if (cache.size > limit) cache.delete(cache.keys().next().value);
     entry.pending = Promise.resolve().then(() => load(old?.value)).then((result) => {
       if (cache.get(key) === entry) {
-        if (ttlMs > 0 && usable(result)) {
+        const resultTtlMs = typeof ttlMs === 'function' ? ttlMs(result) : ttlMs;
+        if (resultTtlMs > 0 && usable(result)) {
           entry.value = result;
-          entry.expiresAt = Date.now() + ttlMs;
+          entry.expiresAt = Date.now() + resultTtlMs;
           entry.pending = null;
         } else {
           cache.delete(key);
