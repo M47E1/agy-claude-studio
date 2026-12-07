@@ -1232,19 +1232,19 @@
     if (mode === 'clean') {
       return String(
         ui?.compactPresetClean ||
-          'Drop verbose tool I/O, full logs, finished-task trial-and-error, and processed image/video details (keep conclusions only; for active unfinished tasks, extract key visual/content points first). Keep core business logic and architecture, finalized decisions, user preferences and rejected options, key constraints, full context of work in progress, and open TODOs.'
+          'Drop verbose tool I/O, full logs, finished-task trial-and-error, and processed image/video details (keep conclusions only; for active unfinished tasks, extract key visual/content points first). Keep core business logic and architecture, finalized decisions, user preferences and rejected options, key constraints, full context of work in progress, and open TODOs. After compaction, briefly confirm and wait for user instructions; do not auto-start work or treat re-attached prior screenshots/attachments as new requests.'
       ).trim();
     }
     if (mode === 'dev') {
       return String(
         ui?.compactPresetDev ||
-          'Drop verbose tool I/O, raw file dumps, full diffs/logs, finished-task trial-and-error, and processed screenshot/video details (keep conclusions only; for active unfinished tasks, extract visual defects and locations first). Preserve core architecture, key file paths and symbol/API contracts, current branch, uncommitted changes and verification status, error root causes, known pitfalls, hard constraints and rejected options, active task details, and open TODOs.'
+          'Drop verbose tool I/O, raw file dumps, full diffs/logs, finished-task trial-and-error, and processed screenshot/video details (conclusions only; for active tasks, extract visual defects/locations first). Preserve core architecture, key file paths and symbol/API contracts, branch, uncommitted changes, verification status, error root causes, pitfalls, hard constraints/rejected options, active task details, and open TODOs. After compaction, briefly confirm and wait for user instructions; do not auto-start work or treat re-attached prior screenshots/attachments as new requests.'
       ).trim();
     }
     if (mode === 'continue') {
       return String(
         ui?.compactPresetContinue ||
-          'Drop verbose tool I/O/logs, finished-task trial-and-error, and processed image/video details (keep conclusions only; for active unfinished tasks, extract key points first). Preserve core architecture, hard constraints, user preferences/rejected options, the interrupted task checkpoint (progress, key paths, uncommitted changes, open errors, next action), and remaining TODOs. After compaction, resume immediately without recapping unless a user decision is required.'
+          'Drop verbose tool I/O/logs, finished-task trial-and-error, and processed image/video details (keep conclusions only; for active unfinished tasks, extract key points first). Preserve core architecture, hard constraints, user preferences/rejected options, the interrupted task checkpoint (progress, key paths, uncommitted changes, open errors, next action), and remaining TODOs. After compaction, resume immediately without recapping (ignore processed historical screenshots/attachments unless a user decision is required).'
       ).trim();
     }
     if (mode === 'custom') {
