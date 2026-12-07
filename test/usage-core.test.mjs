@@ -1709,3 +1709,18 @@ test('a measured post-checkpoint GM can repeat the pre-checkpoint header without
   assert.deepEqual([info.contextUsed, info.lastCall.contextUsed, info.checkpointIdx, info.calls], [910, 910, 1, 2]);
   assert.deepEqual(info.topSteps.map((s) => s.stepIdx), [2]);
 });
+
+
+test('checkpoint before the slice invalidates earlier GM totals and cloud groups but preserves new input and calls', () => {
+  const traj = { stepOffset: 25, steps: [windowStep('userInput', { query: 'test' })],
+    generatorMetadata: [windowCall([10], 8900, -1, windowGroups(10, 8900)),
+      { metadata: { value: { chatStartMetadata: { checkpointIndex: 20, contextWindowMetadata: { maxContextTokens: 300000 } } } } }],
+    contextWindowUsage: { estimatedTokensUsed: 8900, tokenGroups: windowGroups(10, 8900) } };
+  const pending = usageCore.analyzeActiveConversation(traj);
+  assert.deepEqual([pending.contextUsed, pending.checkpointIdx, pending.calls], [1, 20, 1]);
+  assert.deepEqual(pending.topSteps, []);
+  traj.generatorMetadata.push(windowCall([25], 500, 20));
+  const fresh = usageCore.analyzeActiveConversation(traj);
+  assert.deepEqual([fresh.contextUsed, fresh.checkpointIdx, fresh.calls], [500, 20, 2]);
+  assert.deepEqual(fresh.topSteps, []);
+});

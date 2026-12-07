@@ -899,11 +899,26 @@
     };
 
     const visibleCheckpoint = checkpointArrIdx < 0 ? -1 : stepRealIndices[checkpointArrIdx];
+    const resolveEffectiveCheckpointIdx = (raw) => {
+      const n = Number(raw ?? -1);
+      if (!Number.isInteger(n) || n < 0) return -1;
+      if (n === 0) {
+        const arr0 = resolveArrIdx(0);
+        return arr0 >= 0 && steps[arr0]?.step?.case === 'checkpoint' ? 0 : -1;
+      }
+      return n;
+    };
+    // The checkpoint step can already have fallen outside the host's steps slice.
+    // Its explicit GM index is still a boundary for both prompt totals and token groups.
+    const effectiveFinalCheckpointIdx = gmList.reduce((latest, entry) => Math.max(latest,
+      resolveEffectiveCheckpointIdx(entry?.metadata?.value?.chatStartMetadata?.checkpointIndex)), visibleCheckpoint);
+    const checkpointFloor = effectiveFinalCheckpointIdx < 0 ? -1 :
+      stepRealIndices.findLastIndex((index) => index <= effectiveFinalCheckpointIdx);
     // AgentState snapshots need not arrive together with steps. Indexed chat children
     // can establish their window even when no call/explicit checkpoint index is available.
     const lastChatStep = (groups) => {
       let last = -1;
-      if (visibleCheckpoint < 0 || !Array.isArray(groups)) return last;
+      if (effectiveFinalCheckpointIdx < 0 || !Array.isArray(groups)) return last;
       for (const g of groups) {
         if (!(g?.type === 7 || /message|chat/i.test(g?.name || '')) || !Array.isArray(g.children)) continue;
         for (const c of g.children) {
@@ -973,11 +988,11 @@
       const arrIndices = stepIndices.map(resolveArrIdx).filter((n) => n >= 0);
       const headerCheckpoint = Number(cs?.checkpointIndex ?? -1);
       const groupStep = lastChatStep(cwMeta?.tokenBreakdown?.groups);
-      const callAfterCheckpoint = stepIndices.some((n) => n > visibleCheckpoint);
+      const callAfterCheckpoint = stepIndices.some((n) => n > effectiveFinalCheckpointIdx);
       // Some hosts repeat an earlier chatStartMetadata on a later, valid call.
       // Trust that call's usage, not the old prompt snapshot it happens to carry.
-      const currentHeader = visibleCheckpoint < 0 || headerCheckpoint >= visibleCheckpoint ||
-        groupStep >= visibleCheckpoint || (callAfterCheckpoint && headerCheckpoint < 0 && groupStep < 0);
+      const currentHeader = effectiveFinalCheckpointIdx < 0 || headerCheckpoint >= effectiveFinalCheckpointIdx ||
+        groupStep >= effectiveFinalCheckpointIdx || (callAfterCheckpoint && headerCheckpoint < 0 && groupStep < 0);
       const inCurrentWindow = currentHeader || callAfterCheckpoint;
       if (cs) latestChatStart = cs;
       if (Number(cwMeta?.maxContextTokens || 0) > 0) {
@@ -995,9 +1010,9 @@
       if (currentHeader && hasFreshBreakdown) {
         latestBreakdown = cwMeta.tokenBreakdown;
         latestBreakdownCheckpointIdx = headerCheckpoint;
-        if (checkpointArrIdx >= 0 && ownCwUsed <= 0) {
+        if (effectiveFinalCheckpointIdx >= 0 && ownCwUsed <= 0) {
           latestCwUsed = groupTotal(latestBreakdown.groups);
-          snapshotArrIdx = Math.max(checkpointArrIdx, resolveArrIdx(groupStep));
+          snapshotArrIdx = Math.max(checkpointFloor, resolveArrIdx(groupStep));
         }
       }
       if (val.customizationTokenBudget || val.rulesTokenBudget) {
@@ -1106,17 +1121,7 @@
       if (arrIndices.length > 0) callArrIndicesMap.set(callObj, arrIndices);
     }
 
-    const resolveEffectiveCheckpointIdx = (raw) => {
-      const n = Number(raw ?? -1);
-      if (!Number.isFinite(n) || n < 0) return -1;
-      if (n === 0) {
-        const arr0 = resolveArrIdx(0);
-        return arr0 >= 0 && steps[arr0]?.step?.case === 'checkpoint' ? 0 : -1;
-      }
-      return n;
-    };
     const reportedCheckpoint = resolveEffectiveCheckpointIdx(latestChatStart?.checkpointIndex);
-    const effectiveFinalCheckpointIdx = Math.max(reportedCheckpoint, visibleCheckpoint);
     if (latestBreakdown && latestBreakdownCheckpointIdx >= 0 && reportedCheckpoint > latestBreakdownCheckpointIdx) {
       latestBreakdown = null;
     }
@@ -1128,7 +1133,7 @@
         latestCwMaxTokens = Number(cwUsage.maxContextTokens);
       }
       const groupStep = lastChatStep(cwUsage.tokenGroups);
-      const currentSnapshot = visibleCheckpoint < 0 || groupStep >= visibleCheckpoint;
+      const currentSnapshot = effectiveFinalCheckpointIdx < 0 || groupStep >= effectiveFinalCheckpointIdx;
       if (currentSnapshot && !latestCwUsed) {
         latestCwUsed = Number(cwUsage.estimatedTokensUsed || 0);
         if (groupStep >= 0) {
@@ -1206,7 +1211,7 @@
 
         const callCacheHitPct = callPromptTokens > 0 ? (cr / callPromptTokens) * 100 : 0;
         const callCtxUsed = callPromptTokens > 0 ? callPromptTokens + resp : 0;
-        if (idx > checkpointArrIdx && callCtxUsed > 0) {
+        if (idx > checkpointFloor && callCtxUsed > 0) {
           activeContextUsed = callCtxUsed;
           lastContextStepIdx = idx;
         }
@@ -1262,23 +1267,23 @@
         : steps.length - 1;
     // A checkpoint can arrive before any call in its window. Start with just its
     // summary and known fixed costs, then measure/estimate steps strictly after it.
-    if (checkpointArrIdx >= 0 && latestCwUsed > 0 &&
+    if (effectiveFinalCheckpointIdx >= 0 && latestCwUsed > 0 &&
         (!activeContextUsed || (lastContextStepIdx >= 0 && snapshotArrIdx > lastContextStepIdx))) {
       activeContextUsed = latestCwUsed;
       lastContextStepIdx = snapshotArrIdx;
     }
-    const needsCheckpointBaseline = checkpointArrIdx >= 0 && !activeContextUsed;
+    const needsCheckpointBaseline = effectiveFinalCheckpointIdx >= 0 && !activeContextUsed;
     let summaryTokens = 0;
     if (needsCheckpointBaseline) {
-      const value = steps[checkpointArrIdx].step.value || {};
+      const value = visibleCheckpoint === effectiveFinalCheckpointIdx ? steps[checkpointArrIdx]?.step?.value || {} : {};
       const summary = [value.summary, value.contextSummary, value.summaryText, value.text, value.content]
         .find((v) => typeof v === 'string' && v);
       summaryTokens = estimateTextTokens(summary).tokens;
       activeContextUsed = Number(known.sysTokens || 0) + Number(known.toolsTokens || 0) + summaryTokens;
     }
-    let lastMeasuredStepIdx = Math.max(checkpointArrIdx, lastContextStepIdx, lastCoveredArrIdx);
-    if (needsCheckpointBaseline) lastMeasuredStepIdx = checkpointArrIdx;
-    else if (checkpointArrIdx >= 0 && lastContextStepIdx >= checkpointArrIdx) lastMeasuredStepIdx = lastContextStepIdx;
+    let lastMeasuredStepIdx = Math.max(checkpointFloor, lastContextStepIdx, lastCoveredArrIdx);
+    if (needsCheckpointBaseline) lastMeasuredStepIdx = checkpointFloor;
+    else if (effectiveFinalCheckpointIdx >= 0 && lastContextStepIdx >= checkpointFloor) lastMeasuredStepIdx = lastContextStepIdx;
 
     for (let idx = lastMeasuredStepIdx + 1; idx < steps.length; idx++) {
       const st = steps[idx];
@@ -1431,7 +1436,7 @@
       sysTokens === 0 &&
       toolsTokens === 0 &&
       stepOffset === 0 &&
-      checkpointArrIdx < 0 &&
+      effectiveFinalCheckpointIdx < 0 &&
       callList.length > 0 &&
       contextUsed > 0
     ) {
@@ -1467,8 +1472,7 @@
       const postToolSteps = [];
       // Steps at or before the latest real checkpoint are already compacted away.
       // Proto3 default checkpointIndex: 0 is ignored unless step 0 is actually a checkpoint.
-      const scanCheckpointArrIdx = effectiveFinalCheckpointIdx >= 0 ? resolveArrIdx(effectiveFinalCheckpointIdx) : -1;
-      for (let idx = Math.max(maxBreakdownArrIdx, scanCheckpointArrIdx) + 1; idx < steps.length; idx++) {
+      for (let idx = Math.max(maxBreakdownArrIdx, checkpointFloor) + 1; idx < steps.length; idx++) {
         const st = steps[idx];
         if (!st) continue;
         const sc = st.step?.case || '';

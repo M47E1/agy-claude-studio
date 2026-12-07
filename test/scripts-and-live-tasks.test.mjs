@@ -712,7 +712,7 @@ function sidecarPollFixture(t) {
     GetCascadeTrajectorySteps: () => ({
       steps: [{ type: 'CORTEX_STEP_TYPE_VIEW_FILE', status: 'CORTEX_STEP_STATUS_RUNNING', viewFile: { absolutePathUri: 'file:///src/a.js' } }],
     }),
-    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ chatModel: { usage: { inputTokens: 12 } } }] }),
+    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ stepIndices: [summary.stepCount - 1], chatModel: { usage: { inputTokens: 12 } } }] }),
   };
   const fetchFn = async (url, init) => {
     const method = url.split('/').pop();
@@ -971,4 +971,85 @@ test('Sidecar uses explicit checkpoint metadata when generator rows have no step
   const afterRepeat = studioMain.extractContextBreakdownFromGm([old, repeated], { checkpointStep: 50 });
   assert.equal(afterRepeat.usedTokens, 470, 'new usage survives a repeated old context window');
   assert.equal(afterRepeat.maxTokens, 512000);
+});
+
+
+test('indexless GM verifies the bounded tail and repeated failures retain a known checkpoint for retry', async (t) => {
+  const { calls, data, inspect, summary } = sidecarPollFixture(t);
+  const old = { chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 88000,
+  } } } };
+  summary.stepCount = 2;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{}, { type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  let context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+  assert.equal(calls.findLast(c => c.method === 'GetCascadeTrajectorySteps').body.stepOffset, 0);
+  summary.stepCount = 3;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => { throw new Error('unavailable'); };
+  for (let i = 0; i < 2; i++) {
+    context = (await inspect()).context;
+    assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+    t.mock.timers.tick(1001);
+  }
+  data.GetCascadeTrajectorySteps = () => { throw new Error('tail unavailable'); };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.deepEqual([(await inspect()).context.usedTokens, (await inspect()).context.maxTokens], [0, 512000]);
+});
+
+test('a later indexed call cannot revive a repeated unanchored chat-start window', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  const header = { checkpointIndex: -1, contextWindowMetadata: {
+    maxContextTokens: 300000, estimatedTokensUsed: 88000, tokenBreakdown: { groups: [
+      { type: 7, name: 'Chat', numTokens: 88000, children: [{ name: '0: VIEW_FILE', numTokens: 88000 }] },
+    ] },
+  } };
+  summary.stepCount = 4;
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.equal(stepOffset, 1);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }, {}, {}] };
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [0], chatModel: { chatStartMetadata: header } },
+    { stepIndices: [3], chatModel: { chatStartMetadata: header, usage: { inputTokens: 900, outputTokens: 10 } } },
+  ] });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [910, 300000]);
+  assert.deepEqual(context.segments.map(s => [s.key, s.tokens, s.childCount]), [['messages', 910, 0]]);
+});
+
+
+test('a newly confirmed checkpoint resets cached context even before the first new GM measurement', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 1;
+  const old = { stepIndices: [0], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    estimatedTokensUsed: 88000, maxContextTokens: 512000,
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 88000);
+  summary.stepCount = 2;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  const next = await inspect();
+  assert.equal(next.contextEmpty, false);
+  assert.deepEqual([next.context.usedTokens, next.context.maxTokens, next.context.segments], [0, 512000, []]);
+  const shell = { chatModel: { chatStartMetadata: { checkpointIndex: 1, contextWindowMetadata: { maxContextTokens: 512000 } } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old, shell]).usedTokens, 0,
+    'a capacity-only shell cannot supply usage, but its explicit checkpoint is authoritative');
+});
+
+
+test('an old header checkpoint cannot discard a current billed call across a long unverified gap', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 100;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [99], chatModel: { usage: { inputTokens: 490, outputTokens: 10 }, chatStartMetadata: {
+      checkpointIndex: 10, contextWindowMetadata: { maxContextTokens: 10000, estimatedTokensUsed: 8800 },
+    } } },
+  ] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: Array.from({ length: 64 }, () => ({})) });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.available, context.usedTokens, context.maxTokens], [true, 500, 10000]);
 });

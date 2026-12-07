@@ -1220,9 +1220,9 @@
     const { view, home } = surface;
     if (!view && !home) return null;
     // A loopback Studio URL need not contain the slug when the host identifies the slot.
-    const iframes = home
-      ? document.querySelectorAll('[data-testid="sidecar-iframe-slot"] > iframe')
-      : document.querySelectorAll('iframe[src*="agy-claude-studio--studio"]');
+    const iframes = document.querySelectorAll(
+      'iframe[src*="agy-claude-studio--studio"], [data-testid="sidecar-iframe-slot"] > iframe'
+    );
     if (!iframes.length) return null;
     const homeSheet = home?.closest?.('.agy-sheet');
     const candidates = [];
@@ -1230,15 +1230,15 @@
       const slot = typeof iframe.closest === 'function' ? iframe.closest('[data-testid="sidecar-iframe-slot"]') : null;
       const overlay = slot?.parentElement || null;
       if (!slot || !overlay || overlay.getAttribute?.('data-testid') === 'sidecar-iframe-slot') continue;
-      const url = iframe.getAttribute?.('src') || iframe.src || slot.getAttribute?.('data-sidecar-url') || '';
-      let slotCid = extractConversationIdFromUrl(url);
+      const url = iframe.getAttribute?.('src') || iframe.src;
+      if (!url || !resolveStudioIframeTargetOrigin(iframe, slot)) continue;
+      const frameCid = extractConversationIdFromUrl(url);
+      const owner = extractConversationIdFromUrl(slot.getAttribute?.('data-sidecar-url'));
+      if (owner && frameCid && !sameCascadeId(frameCid, owner)) continue;
+      const slotCid = frameCid || owner;
       if (home) {
         const sheet = slot.closest?.('.agy-sheet');
         if (sheet && sheet !== homeSheet) continue;
-        if (!iframe.getAttribute?.('src') || !resolveStudioIframeTargetOrigin(iframe, slot)) continue;
-        const owner = extractConversationIdFromUrl(slot.getAttribute?.('data-sidecar-url'));
-        if (owner && slotCid && !sameCascadeId(slotCid, owner)) continue;
-        slotCid ||= owner;
       }
       const isVisible = slot.getAttribute?.('data-visible') === 'true';
       candidates.push({ iframe, slot, overlay, slotCid, isVisible });

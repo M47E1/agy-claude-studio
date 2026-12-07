@@ -252,6 +252,26 @@ function generatorCheckpointIndex(entry) {
   return Number.isInteger(index) && index > 0 ? index : -1;
 }
 
+function windowEvidenceStep(entry) {
+  const val = entry?.chatModel || entry?.metadata?.value || entry;
+  const groups = val?.chatStartMetadata?.contextWindowMetadata?.tokenBreakdown?.groups;
+  let last = generatorCheckpointIndex(entry);
+  for (const group of Array.isArray(groups) ? groups : []) {
+    if (classifyBreakdownGroupKey(group) !== 'messages' || !Array.isArray(group.children)) continue;
+    for (const child of group.children) {
+      const index = /^(\d+):/.exec(child?.name || '');
+      if (index) last = Math.max(last, Number(index[1]));
+    }
+  }
+  return last;
+}
+
+function windowStepIndex(entry) {
+  // A later call can repeat an older header: date the snapshot by its own evidence.
+  const index = windowEvidenceStep(entry);
+  return index >= 0 ? index : measurementStepIndex(entry);
+}
+
 function latestMeasuredStepIndex(gmList) {
   // A later unanchored measurement makes the step comparison ambiguous.
   return measurementStepIndex(gmList.findLast(isMeasuredGenerator));
@@ -265,6 +285,11 @@ function latestCheckpointStep(steps, stepOffset) {
     const index = Number.isInteger(rawIndex) && rawIndex >= 0 ? rawIndex : stepOffset + i;
     return Math.max(latest, index);
   }, -1);
+}
+
+function checkpointBaseline(maxTokens, modelName = '') {
+  return { available: true, modelName, usedTokens: 0, maxTokens, freeTokens: maxTokens,
+    usedPct: 0, freePct: 100, segments: [] };
 }
 
 function extractContextBreakdownFromGm(gmList, { checkpointStep = -1, maxHint = 0, checkCheckpoint = true } = {}) {
@@ -284,7 +309,7 @@ function extractContextBreakdownFromGm(gmList, { checkpointStep = -1, maxHint = 
       latestCw = cw;
       latestVal = val;
       detailEntry = entry;
-      detailStep = Math.max(measurementStepIndex(entry), generatorCheckpointIndex(entry));
+      detailStep = windowStepIndex(entry);
       break;
     }
     if (!latestVal && measuredUsage) {
@@ -305,14 +330,13 @@ function extractContextBreakdownFromGm(gmList, { checkpointStep = -1, maxHint = 
   const measuredStep = latestMeasuredStepIndex(gmList);
   const from = detailStep >= 0 && measuredStep >= 0 ? Math.min(detailStep, measuredStep)
     : Math.max(detailStep, measuredStep);
-  checkpointStep = gmList.reduce((latest, entry) => isMeasuredGenerator(entry)
-    ? Math.max(latest, generatorCheckpointIndex(entry)) : latest, checkpointStep);
-  const detailCheckpoint = generatorCheckpointIndex(detailEntry);
+  checkpointStep = gmList.reduce((latest, entry) => Math.max(latest, generatorCheckpointIndex(entry)), checkpointStep);
+  const detailCheckpoint = windowEvidenceStep(detailEntry);
   const outdatedWindow = detailCheckpoint >= 0 && detailCheckpoint < checkpointStep;
   if (checkCheckpoint && checkpointStep >= 0 && (checkpointStep > from || outdatedWindow)) {
     const freshGm = gmList.filter((entry) =>
-      measurementStepIndex(entry) > checkpointStep || generatorCheckpointIndex(entry) >= checkpointStep).map((entry) => {
-      const declared = generatorCheckpointIndex(entry);
+      measurementStepIndex(entry) > checkpointStep || windowEvidenceStep(entry) >= checkpointStep).map((entry) => {
+      const declared = windowEvidenceStep(entry);
       if (declared < 0 || declared >= checkpointStep) return entry;
       // Some hosts repeat the previous chat-start header on a new call.
       // Its measured usage is live, but an explicitly older window is not.
@@ -325,11 +349,7 @@ function extractContextBreakdownFromGm(gmList, { checkpointStep = -1, maxHint = 
     if (rebuilt) return rebuilt;
     // GM is measured before compaction. Until the next measurement use a clean
     // baseline, never a pre-checkpoint total or old breakdown segments.
-    return {
-      available: true,
-      modelName: String(latestVal?.modelDisplayName || latestVal?.responseModel || '').trim(),
-      usedTokens: 0, maxTokens, freeTokens: maxTokens, usedPct: 0, freePct: 100, segments: [],
-    };
+    return checkpointBaseline(maxTokens, String(latestVal?.modelDisplayName || latestVal?.responseModel || '').trim());
   }
   const rawGroups = Array.isArray(latestCw?.tokenBreakdown?.groups) ? latestCw.tokenBreakdown.groups : [];
 
@@ -468,11 +488,16 @@ async function getConversationInspectorApi({
       };
       let gm = await readGm();
       let breakdown = extractContextBreakdownFromGm(gm);
-      if (offset && !breakdown) {
+      if (offset && gm && !breakdown) {
         // A truncated/replaced history (or an uninformative tail) needs a fresh cursor.
         offset = 0;
         gm = await readGm();
         breakdown = extractContextBreakdownFromGm(gm);
+      }
+      // A failed read neither advances the cursor nor forgets a verified checkpoint.
+      // Retry soon even if the summary revision remains unchanged.
+      if (!gm && previous && stepCount >= previous.stepCount) {
+        return { ...previous, empty: false, tailVerified: false };
       }
       const gmList = Array.isArray(gm) ? gm : [];
       const measured = latestMeasuredStepIndex(gmList);
@@ -482,13 +507,14 @@ async function getConversationInspectorApi({
         const measuredUsage = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens'].some((k) => Number(val?.usage?.[k]) > 0);
         return Boolean(cw && (cw.estimatedTokensUsed != null || cw.tokenBreakdown?.groups?.length || measuredUsage));
       });
-      const detail = Math.max(measurementStepIndex(lastWindow), generatorCheckpointIndex(lastWindow));
-      const covered = measured >= 0 && detail >= 0 ? Math.min(measured, detail) : Math.max(measured, detail);
-      let checkpointStep = previous && stepCount >= previous.stepCount ? previous.checkpointStep ?? -1 : -1;
-      checkpointStep = gmList.reduce((latest, entry) => isMeasuredGenerator(entry)
-        ? Math.max(latest, generatorCheckpointIndex(entry)) : latest, checkpointStep);
+      const detail = windowStepIndex(lastWindow);
+      const prior = previous && stepCount >= previous.stepCount ? previous : null;
+      const covered = !breakdown && prior?.tailVerified ? prior.stepCount - 1 :
+        measured >= 0 && detail >= 0 ? Math.min(measured, detail) : Math.max(measured, detail);
+      let checkpointStep = prior?.checkpointStep ?? -1;
+      checkpointStep = gmList.reduce((latest, entry) => Math.max(latest, generatorCheckpointIndex(entry)), checkpointStep);
       let tailVerified = true;
-      if (breakdown && covered >= 0 && stepCount > covered + 1) {
+      if ((breakdown || (gm && prior?.context)) && stepCount > covered + 1) {
         // Use only a bounded recent tail, never deserialize a full trajectory.
         const stepOffset = Math.max(covered + 1, stepCount - CONTEXT_TAIL_LIMIT);
         const tail = await callLanguageServer('GetCascadeTrajectorySteps', { ...req, stepOffset }, {
@@ -501,11 +527,20 @@ async function getConversationInspectorApi({
         tailVerified = steps.length > 0 && reached >= stepCount;
         if (steps.length) checkpointStep = Math.max(checkpointStep, latestCheckpointStep(steps, stepOffset));
       }
-      if (covered >= 0 && stepCount - covered - 1 > CONTEXT_TAIL_LIMIT && checkpointStep <= covered) {
-        // An older checkpoint cannot certify that the uncovered gap has no newer one.
-        breakdown = null;
+      if (stepCount - covered - 1 > CONTEXT_TAIL_LIMIT && checkpointStep <= covered) {
+        // The header may predate a checkpoint hidden in the gap. Independently
+        // indexed, billed usage inside the checked tail is still current.
+        const unseenEnd = tailVerified ? stepCount - CONTEXT_TAIL_LIMIT - 1 : stepCount - 2;
+        const recentUsage = gmList.filter(entry => measurementStepIndex(entry) > unseenEnd)
+          .map(entry => {
+            const val = entry?.chatModel || entry?.metadata?.value || entry;
+            return { stepIndices: entry.stepIndices, chatModel: { ...val, chatStartMetadata: undefined } };
+          });
+        breakdown = extractContextBreakdownFromGm(recentUsage, { maxHint: breakdown?.maxTokens, checkCheckpoint: false });
       } else if (gm && checkpointStep >= 0) {
-        breakdown = extractContextBreakdownFromGm(gmList, { checkpointStep }) || previous?.context;
+        const capacity = prior?.context?.maxTokens || 256000;
+        breakdown = extractContextBreakdownFromGm(gmList, { checkpointStep, maxHint: capacity }) ||
+          (prior?.checkpointStep === checkpointStep ? prior.context : null) || checkpointBaseline(capacity);
       }
       // A timeout and a partial active-generation tail are not evidence that
       // an already-rendered breakdown disappeared. Only a confirmed empty

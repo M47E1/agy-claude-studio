@@ -1220,7 +1220,7 @@ test('Home dock waits for a validated slot, unbinds stale routes, and rebinds af
     greeting.remove();
     main.setAttribute('data-testid', 'conversation-view');
     main.setAttribute('data-cascade-id', cid);
-    frame.setAttribute('src', `plugin://agy-claude-studio--studio-4555/?conversationId=${cid}`);
+    // Antigravity may keep the same registered root URL across both surfaces.
     api.refreshConfig({});
     assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1');
     assert.equal(posts.filter(msg => msg.type === 'ag-cs:active-conversation').at(-1).conversationId, cid);

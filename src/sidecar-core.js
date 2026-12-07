@@ -38,12 +38,16 @@
         return 'plugin://' + u.hostname;
       }
       if (/^https?:$/.test(u.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) &&
-          /^\/agy-claude-studio--studio(?:\/|$)/.test(u.pathname)) return u.origin;
+          (u.pathname === '/' || /^\/agy-claude-studio--studio(?:\/|$)/.test(u.pathname))) return u.origin;
       return null;
     }
     try {
       const expected = studioOrigin(slotUrl);
-      return expected && studioOrigin(iframeUrl) === expected ? expected : null;
+      if (!expected || studioOrigin(iframeUrl) !== expected) return null;
+      // On a slugless loopback mount both independently supplied paths must be root.
+      if ((new URL(slotUrl).pathname === '/') !== (new URL(iframeUrl).pathname === '/') &&
+          /^https?:/.test(expected)) return null;
+      return expected;
     } catch { return null; }
   }
 

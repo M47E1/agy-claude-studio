@@ -27,6 +27,12 @@ test('width target is independently derived from matching registered Studio slot
   assert.equal(origin(plugin + '/?conversationId=1'), plugin);
   assert.equal(origin(http + '?conversationId=1', http), 'http://127.0.0.1:4332');
   assert.equal(origin('https://[::1]:4332/agy-claude-studio--studio'), 'https://[::1]:4332');
+  const root = 'http://127.0.0.1:4332/';
+  assert.equal(origin(root + '?conversationId=1', root), 'http://127.0.0.1:4332');
+  assert.equal(origin(root, http), null);
+  assert.equal(origin(http, root), null);
+  assert.equal(origin(root, root, 'other/sidecar'), null);
+  assert.equal(origin(root, root.replace('4332', '4333')), null);
   assert.equal(origin(http, null), null);
   assert.equal(origin(plugin, '', id), null);
   assert.equal(origin(http, http, 'other/sidecar'), null);
