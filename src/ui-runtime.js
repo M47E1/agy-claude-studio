@@ -65,6 +65,7 @@
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       !['imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu'].some(key => cfg[key] === true) &&
+      cfg.compactChatLayout !== true && cfg.branchEditResend !== true && cfg.windowUnreadBadge !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
@@ -73,6 +74,9 @@
 
   // Self-contained: cdp.js embeds this same sweep when no live controller survives.
   function clearRuntimeDom() {
+    try { globalThis[Symbol.for('ag-cs.branch-edit-cleanup')]?.(); } catch {}
+    // The registered cleanup survives a lost controller and removes only the owned title Text.
+    globalThis[Symbol.for('ag-cs.window-unread-cleanup')]?.();
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
@@ -95,7 +99,7 @@
       data-ag-cs-quota-title data-ag-cs-quota-trim-turn data-ag-cs-quota-typea-hidden data-ag-cs-quota-unwrap
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
-      data-ag-cs-step-timeline data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
+      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
@@ -140,7 +144,7 @@
       .ag-cs-quota-chat-card, #ag-cs-settings-sec, #ag-cs-theme-selector, #ag-cs-theme-dropdown,
       .ag-th-top-bar, .ag-th-bottom-bar, .ag-th-rim-progress, .ag-th-footer-chip, .ag-th-popover,
       .ag-th-turn-bar, .ag-th-reopen-pill, .ag-cs-home-panel, .ag-cs-page-translate-btn, .ag-cs-file-menu,
-      .ag-cs-file-toast, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
+      .ag-cs-file-toast, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
     `);
     nodes.forEach(el => el.remove());
     const shadow = document.getElementById?.('ag-usage-monitor-capsule')?.shadowRoot;
@@ -548,6 +552,7 @@
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();
     syncThoughtTranslateButtons();
+    runtime.syncBranchEditButtons();
     syncConversationForkButtons();
     syncForkedSidebarRows();
     ensureSettingsSection();
@@ -1144,7 +1149,7 @@
     if (isOwnPluginNode(m.target)) return true;
     if (m.type === 'attributes' && m.target !== document.body && m.target !== document.documentElement) {
       if (isDockStateAttrMutation(m)) return false;
-      if (m.attributeName === 'disabled' && cfg.conversationFork !== false && targetEl?.tagName === 'FIELDSET') {
+      if (m.attributeName === 'disabled' && (cfg.conversationFork !== false || cfg.branchEditResend === true) && targetEl?.tagName === 'FIELDSET') {
         return false;
       }
       return !isTrackedHostClassMutation(m, targetEl);
@@ -1345,6 +1350,7 @@
     coreTornDown = true;
     cancelReady();
     runtime.destroyed = true;
+    runtime.teardownWindowUnreadBadge();
     for (const finish of snapshotWaiters) finish();
     for (const clear of clockCleanups) clear();
     cancelScheduledSync();
@@ -1540,7 +1546,9 @@
     }
 
     pollTimer = setInterval(() => {
-      if (runtime.destroyed || document.hidden) return;
+      if (runtime.destroyed) return;
+      runtime.pollUnreadStore();
+      if (document.hidden) return;
       applyRootAttrs();
       if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
         refreshUsageRollup(false);
@@ -1555,6 +1563,7 @@
       }
     }, Math.max(1000, Number(cfg.pollIntervalMs) || 2500));
 
+    runtime.syncWindowUnreadConfig?.();
     ensureHooks(true);
     applyRootAttrs();
     runSync();
@@ -1687,6 +1696,7 @@
     refreshFileMenus(previous);
     hydrateToolbarPluginIcons(cfg.pinnedPluginIcons);
     if (!lifecycleStarted) return;
+    runtime.syncWindowUnreadConfig?.();
     applyRootAttrs();
     if (typeof invalidateEffortCutCache === 'function') invalidateEffortCutCache();
     if (cfg.thoughtTranslate === false && typeof teardownThoughtTranslate === 'function') {
@@ -1723,6 +1733,7 @@
       closeFileLinkMenu,
       clearFileLinkToast,
       teardownConversationFork,
+      runtime.teardownBranchEdit,
       closeScriptOutputCard,
       teardownSmoothCarets,
       clearTurnBadges,

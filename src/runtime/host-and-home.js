@@ -19,6 +19,122 @@
   const cloudOnlyCascadeIds = new Set();
   const watchedAgentProviders = new Map(); // cascadeId -> { provider, disposable, timer }
 
+  // Observe existing Redux summaries in the renderer, never trajectories or message text.
+  // The Stop Hook and OS notifications are intentionally not part of this feature.
+  const unreadCleanupKey = Symbol.for('ag-cs.window-unread-cleanup');
+  let unread = null;
+
+  function isWindowAway() {
+    return document.hidden === true || document.hasFocus?.() === false;
+  }
+
+  function renderUnreadPrefix() {
+    if (!unread?.count || !document.head) return;
+    let title = document.head.querySelector('title');
+    if (!title) {
+      title = document.createElement('title');
+      document.head.appendChild(title);
+      unread.createdTitle = title;
+    }
+    // Own one Text node, not the host title string. A host rewrite/replacement detaches
+    // our prefix; a change to a host text node needs no intervention at all.
+    const label = '(' + unread.count + ') ';
+    if (unread.prefix?.parentNode !== title || unread.prefix.data !== unread.label) {
+      if (unread.prefix && unread.prefix.data === unread.label) unread.prefix.remove();
+      unread.prefix = document.createTextNode(label);
+    }
+    if (unread.prefix !== title.firstChild) title.insertBefore(unread.prefix, title.firstChild);
+    if (unread.prefix.data !== label) unread.prefix.data = label;
+    unread.label = label;
+    if (!unread.observer) {
+      unread.observer = new MutationObserver(renderUnreadPrefix);
+      unread.observer.observe(document.head, { childList: true, characterData: true, subtree: true });
+    }
+  }
+
+  function clearUnreadPrefix() {
+    if (!unread) return;
+    unread.count = 0;
+    unread.observer?.disconnect();
+    unread.observer = null;
+    if (unread.prefix && unread.prefix.data === unread.label) unread.prefix.remove();
+    unread.prefix = null;
+    if (unread.createdTitle && !unread.createdTitle.hasChildNodes()) unread.createdTitle.remove();
+    unread.createdTitle = null;
+  }
+
+  function onUnreadVisibility() {
+    if (!isWindowAway()) clearUnreadPrefix();
+  }
+
+  function teardownWindowUnreadBadge() {
+    if (!unread) return;
+    window.removeEventListener('focus', clearUnreadPrefix);
+    document.removeEventListener('visibilitychange', onUnreadVisibility);
+    clearUnreadPrefix();
+    unread = null;
+    if (globalThis[unreadCleanupKey] === teardownWindowUnreadBadge) delete globalThis[unreadCleanupKey];
+  }
+
+  function observeUnreadSummaries() {
+    if (!unread || !cachedStore || runtime.destroyed) return;
+    try {
+      const state = cachedStore.getState();
+      const primary = state?.trajectorySummaries?.summaries;
+      const fallback = state?.cascadeTrajectorySummaries;
+      // Immutable Redux slices: unrelated dispatches cost a pair of identity checks.
+      if (unread.primary === primary && unread.fallback === fallback && unread.store === cachedStore) return;
+      const previous = unread.store === cachedStore ? unread.running : null;
+      const running = new Map();
+      let completed = 0;
+      const visit = (id, entry, source) => {
+        const sum = entry?.summary && typeof entry.summary === 'object' ? entry.summary : entry;
+        const status = sum?.status;
+        if (status === 2 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?RUNNING$/i.test(status)) {
+          running.set(id, source);
+        } else if (previous?.get(id) === source &&
+          (status === 1 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?(?:IDLE|COMPLETED)$/i.test(status))) {
+          // Unknown termination codes are not proof of success. Some summaries expose
+          // just the run enum; others also distinguish cancellation/error from clean idle.
+          const reason = sum.latestExecutorTerminationReason;
+          if (reason != null && reason !== '' && !/^(?:EXECUTOR_TERMINATION_REASON_)?NO_TOOL_CALL$/i.test(reason)) return;
+          if (sum.notFullyIdle || sum.fullyIdle === false) running.set(id, source);
+          else completed++;
+        }
+      };
+      if (fallback) for (const id of Object.keys(fallback)) {
+        if (!primary || !Object.hasOwn(primary, id)) visit(id, fallback[id], 'fallback');
+      }
+      if (primary) for (const id of Object.keys(primary)) visit(id, primary[id], 'primary');
+      Object.assign(unread, { primary, fallback, store: cachedStore, running });
+      if (completed && isWindowAway()) {
+        unread.count += completed;
+        renderUnreadPrefix();
+      }
+    } catch {
+      // An unreadable snapshot is a discontinuity, not a transition.
+      unread.store = null;
+      unread.running = null;
+    }
+  }
+
+  function syncWindowUnreadConfig() {
+    if (runtime.cfg.windowUnreadBadge !== true) return teardownWindowUnreadBadge();
+    if (unread) return;
+    globalThis[unreadCleanupKey]?.();
+    unread = { count: 0 };
+    globalThis[unreadCleanupKey] = teardownWindowUnreadBadge;
+    window.addEventListener('focus', clearUnreadPrefix);
+    document.addEventListener('visibilitychange', onUnreadVisibility);
+    observeUnreadSummaries();
+  }
+
+  function pollUnreadStore() {
+    if (!unread) return;
+    if (!cachedStore) ensureHooks(true);
+    else if (!storeUnsub) observeUnreadSummaries();
+  }
+
   function sameCascadeId(a, b) {
     const sa = String(a || '').trim();
     const sb = String(b || '').trim();
@@ -103,9 +219,12 @@
         storeUnsub = null;
       }
       cachedStore = chosenStore;
+      observeUnreadSummaries();
     }
     if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
       storeUnsub = cachedStore.subscribe(() => {
+        // Capture the edge and focus state now; a fast turn may finish inside the UI debounce.
+        if (unread) observeUnreadSummaries();
         if (runtime.destroyed || storeDebounce) return;
         storeDebounce = setTimeout(() => {
           storeDebounce = null;
@@ -1400,6 +1519,7 @@
   }
 
   return {
+    syncWindowUnreadConfig, teardownWindowUnreadBadge, pollUnreadStore,
     cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS, sameCascadeId, ensureHooks, findCascadeAgentStateProvider,
     unwatchAllAgentStateProviders, watchAgentStateProvider, resolveTrajectoryPayload,
     normalizeCascadeId, resolveCascadeId, usageRecords, saveUsageCache, refreshUsageRollup,

@@ -113,9 +113,9 @@
         id: 'efficiency',
         iconKey: 'efficiency',
         titleKey: 'grpEfficiency',
-        keys: ['stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
+        keys: ['compactChatLayout', 'stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'branchEditResend', 'windowUnreadBadge', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
         subgroups: [
-          { beforeKey: 'stepTimelineStyle', titleKey: 'subReadingClarity' },
+          { beforeKey: 'compactChatLayout', titleKey: 'subReadingClarity' },
           { beforeKey: 'orchestratorSwitch', titleKey: 'subWorkflowTools' },
         ],
       },

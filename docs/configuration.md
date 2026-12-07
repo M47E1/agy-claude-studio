@@ -69,6 +69,9 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `imageContextMenu` | `boolean` | `false` | 对话图片右键菜单 / Chat image context menu |
 | `pluginCardContextMenu` | `boolean` | `false` | 已识别的已安装插件卡片右键菜单 / Recognized installed plugin card menu |
 | `fileTreeContextMenu` | `boolean` | `false` | 已识别的右侧文件树右键菜单 / Recognized right-side file tree menu |
+| `compactChatLayout` | `boolean` | `false` | 缩短对话消息间距，保留列表和代码排版 / Reduce chat spacing without changing lists or code |
+| `branchEditResend` | `boolean` | `false` | 原位编辑旧消息；撤回后续内容前确认，不自动重发 / Edit earlier messages with confirmation; no automatic send |
+| `windowUnreadBadge` | `boolean` | `false` | 标题栏显示后台完成数，聚焦即清除 / Title count for chats completed in the background |
 | `quotaAutoRetry` | `boolean` | `true` | 配额耗尽自动重试（支持退避重试与 Claude 风格限额卡片） / Quota exhaustion auto-retry & unified card |
 | `smoothCaret` | `boolean` | `true` | 中文输入法友好的丝滑打字光标 / CJK-friendly smooth typing caret |
 | `mascot` | `'crab'` \| `'off'` | `'crab'` | 像素小螃蟹 Clawd 桌面挂件 / Pixel Clawd mascot |

@@ -53,6 +53,9 @@ const ALL_OFF_CONFIG = {
   imageContextMenu: false,
   pluginCardContextMenu: false,
   fileTreeContextMenu: false,
+  compactChatLayout: false,
+  branchEditResend: false,
+  windowUnreadBadge: false,
   conversationFork: false,
   thoughtTranslate: false,
   thoughtAutoTranslate: false,
@@ -542,6 +545,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'effortAccent',
   ]);
   assert.deepEqual(byId.efficiency, [
+    'compactChatLayout',
     'stepTimelineStyle',
     'workedForSummary',
     'orchestratorSwitch',
@@ -550,6 +554,8 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'imageContextMenu',
     'pluginCardContextMenu',
     'fileTreeContextMenu',
+    'branchEditResend',
+    'windowUnreadBadge',
     'conversationFork',
     'quotaAutoRetry',
     'compactEnhance',
@@ -619,7 +625,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/11 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/14 on');
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
   assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
@@ -730,6 +736,17 @@ test('all-switches-off runtime leaves zero quota retry widget, zero compact hint
   }
 });
 
+test('compact chat styles affect scoped spacing without overriding list or code flow', () => {
+  const rules = [...STYLE_CSS.matchAll(/(html\[data-ag-cs-style\]\[data-ag-cs-compact-chat="1"\][^{]+)\{([^}]+)\}/g)];
+  assert.ok(rules.length >= 4);
+  for (const [, selector, body] of rules) {
+    assert.match(selector, /\[data-testid="conversation-view"\]/);
+    assert.doesNotMatch(selector, /(?:>|\s)(?:li|ol|ul|pre|code)(?:[\s:>,]|$)/);
+    assert.doesNotMatch(body, /position:|transform:|display:|list-style:|overflow:/);
+  }
+  assert.ok(rules.some(([, selector, body]) => selector.includes('user-input-step') && /padding-block: 0\.15rem/.test(body)));
+});
+
 test('style.css has zero unguarded host visual rules active when all switches are OFF', () => {
   const noComments = STYLE_CSS.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
   const lines = noComments.split('\n');
@@ -741,6 +758,7 @@ test('style.css has zero unguarded host visual rules active when all switches ar
     if (/:not\(\[data-ag-cs-palette=["']?host["']?\]\)/.test(sel)) return true;
     // Active only when a specific feature switch is ON
     if (/data-ag-cs-(glass|composer|sidebar|sidebar-compact|effort-accent|smooth-caret|periodic|gemini-loader|home-ripple|rim|wf-summary|fork|fx-glass|fx-glow|fx-media|fx-scrollbar|fx-terminal|fx-voice)=["']?on/.test(sel)) return true;
+    if (/data-ag-cs-compact-chat=["']?1/.test(sel)) return true;
     if (/data-ag-cs-step-timeline=["']?(guide|card)/.test(sel)) return true;
     if (/data-ag-cs-native-ctx-ring=["']?hide/.test(sel)) return true;
     if (/data-ag-cs-home=["']?(studio|classic)/.test(sel)) return true;
@@ -849,13 +867,14 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    for (const singleSwitch of [{ fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true }]) {
+    for (const singleSwitch of [{ compactChatLayout: true }, { branchEditResend: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();
       assert.ok(active.observers > 0 && active.timers > 0 && active.document >= 17 && active.window >= 3);
       assert.equal(storeSubs.size, 1);
       assert.notEqual(proto.measureText, native);
       assert.equal(dom.docEl.getAttribute('data-ag-cs-style'), '1');
+      assert.equal(dom.docEl.getAttribute('data-ag-cs-compact-chat'), singleSwitch.compactChatLayout ? '1' : null);
       ctl.refreshConfig(singleSwitch);
       assert.equal(dom.resources().document, active.document);
       for (const fn of storeSubs) fn(); // queues a debounce that must not survive detach

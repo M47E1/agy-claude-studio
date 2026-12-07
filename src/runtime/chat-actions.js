@@ -532,7 +532,7 @@
     if (!el || !el.closest) return false;
     return Boolean(
       el.closest(
-        '.ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-quota-floating-tip, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
+        '.ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat, .ag-cs-ripple-host, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger, .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy, .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-quota-floating-tip, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar, .ag-cs-hud-top-bar, .ag-cs-hud-bottom-bar, .ag-cs-hud-footer-chip, .ag-cs-page-translate-btn, .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap, .ag-cs-quota-chat-card, .ag-cs-file-menu, .ag-cs-file-toast, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-script-chat-card, #' +
           SETTINGS_SEC_ID +
           ', #ag-claude-studio-css, #ag-claude-style-css'
       )
@@ -1120,10 +1120,209 @@
     });
   }
 
+  // ── Edit a plain-text user turn using its own host callback ──────────────
+  const EDIT_ROW = '[data-testid="user-input-step"]';
+  const EDIT_VIEW = '[data-testid="conversation-view"]';
+  const EDIT_EXCLUDE = '[data-testid="subagent-tab-conversation"], [hidden], [inert], [aria-hidden="true"], [data-visible="false"]';
+  const EDIT_RUNNING = '[data-testid="agent-loading"], [data-testid="input-cancel-button"], [data-testid="stop-button"], [data-testid="cancel-button"]';
+  const editCleanupKey = Symbol.for('ag-cs.branch-edit-cleanup');
+  const editButtons = new Map();
+  let editRequest = null, editNotice = null, editNoticeTimer = null;
+
+  function branchEditEnabled() {
+    return !runtime.destroyed && runtime.cfg.branchEditResend === true &&
+      document.documentElement.hasAttribute('data-ag-cs-style');
+  }
+
+  function clearEditNotice() {
+    if (editNoticeTimer !== null) clearTimeout(editNoticeTimer);
+    editNoticeTimer = null;
+    editNotice?.remove();
+    editNotice = null;
+  }
+
+  function teardownBranchEdit() {
+    if (editRequest) editRequest.cancelled = true;
+    clearEditNotice();
+    for (const btn of editButtons.values()) btn.remove();
+    editButtons.clear();
+    if (globalThis[editCleanupKey] === teardownBranchEdit) delete globalThis[editCleanupKey];
+  }
+
+  // The summary must positively identify this exact conversation as idle.
+  // The shared store reader is for status only; no handler is taken from it.
+  function editStatus() {
+    try { return findHostReduxStore()?.getState?.(); } catch { return null; }
+  }
+
+  function editorPlainText(ed) {
+    if (ed.tagName === 'TEXTAREA') return ed.value;
+    const paragraphs = ed.__lexicalEditor?.getEditorState?.().toJSON?.()?.root?.children;
+    if (!Array.isArray(paragraphs)) return null;
+    const lines = [];
+    for (const p of paragraphs) {
+      if (p.type !== 'paragraph' || !Array.isArray(p.children)) return null;
+      let line = '';
+      for (const n of p.children) {
+        if (n.type === 'text' && typeof n.text === 'string') line += n.text;
+        else if (n.type === 'linebreak') line += '\n';
+        else return null;
+      }
+      lines.push(line);
+    }
+    return lines.join('\n');
+  }
+
+  function editComposer(view, state, expectedText) {
+    if (!view?.isConnected || view.closest(EDIT_EXCLUDE)) return null;
+    const id = view.getAttribute('data-cascade-id');
+    const raw = id && (state?.trajectorySummaries?.summaries?.[id] || state?.cascadeTrajectorySummaries?.[id]);
+    const s = raw?.summary || raw;
+    if (!id || s?.status !== 1 || s.hasActivity || s.notFullyIdle || s.fullyIdle === false ||
+        s.hasRunningSubagents || s.trajectoryMetadata?.isBattleModeFork || s.battleModeInfo ||
+        view.querySelector(EDIT_RUNNING) || Array.from(view.querySelectorAll('[data-testid="running-items-panel"]'))
+          .some(el => el.classList.contains('grid-rows-[1fr]'))) return null;
+    const boxes = Array.from(view.querySelectorAll('[data-testid="agent-input-box"]'))
+      .filter(el => el.closest(EDIT_VIEW) === view && !el.closest(EDIT_EXCLUDE));
+    if (boxes.length !== 1) return null;
+    const box = boxes[0];
+    if ((box.hasAttribute('data-cascade-id') && box.getAttribute('data-cascade-id') !== id) ||
+        box.querySelector('[data-lexical-decorator], [data-chip], [data-testid="attachment-chip"], [data-testid="attachment-preview"]') ||
+        Array.from(box.querySelectorAll('input[type="file"]')).some(el => el.files?.length)) return null;
+    const editors = Array.from(box.querySelectorAll('textarea, [contenteditable="true"][data-lexical-editor="true"]'))
+      .filter(el => !el.closest(EDIT_EXCLUDE));
+    if (editors.length !== 1) return null;
+    const ed = editors[0];
+    if (ed.disabled || ed.readOnly || ed._agCsComposing || ed.closest('fieldset[disabled]')) return null;
+    const draft = editorPlainText(ed);
+    const filled = typeof expectedText === 'string' && draft === expectedText;
+    if ((!filled && draft !== '') || typeof ed.focus !== 'function' || typeof ed.dispatchEvent !== 'function') return null;
+    if (ed.tagName === 'TEXTAREA') {
+      if (!Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value')?.set) return null;
+    } else if ((!filled && ed.textContent !== '') || ed.querySelector('[contenteditable="false"], img') ||
+        ed.__lexicalEditor?.isComposing?.() || typeof window.DataTransfer !== 'function' ||
+        typeof window.ClipboardEvent !== 'function') return null;
+    return { view, id, ed, filled };
+  }
+
+  async function fillEditDraft(target, text, req) {
+    const { ed } = target;
+    ed.focus();
+    // Focus listeners can navigate or restore a saved draft synchronously.
+    const live = editComposer(target.view, editStatus());
+    if (ed !== document.activeElement || live?.ed !== ed || live.id !== target.id ||
+        req.cancelled || !branchEditEnabled()) return false;
+    if (ed.tagName === 'TEXTAREA') {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(ed, text);
+      ed.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return ed.value === text;
+    }
+    // Targeted plain-text paste lets Lexical own the edit. No global editor,
+    // execCommand, DOM text replacement, clipboard writes or simulated Enter.
+    const data = new window.DataTransfer();
+    data.setData('text/plain', text);
+    const ev = new window.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+    ed.dispatchEvent(ev);
+    // Lexical commits after handling paste. preventDefault() alone is not proof
+    // it accepted the text; inspect the committed editor state, never retry.
+    await Promise.resolve();
+    return editorPlainText(ed) === text;
+  }
+
+  async function onBranchEdit(ev, row, btn) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.isTrusted !== true || editRequest || !branchEditEnabled() || btn.parentElement !== row) return;
+    const initialView = row.closest(EDIT_VIEW);
+    const resolve = () => {
+      if (!branchEditEnabled() || !btn.isConnected || row.closest(EDIT_VIEW) !== initialView ||
+          row.closest(EDIT_EXCLUDE) || row.closest('fieldset[disabled]')) return null;
+      const composer = editComposer(initialView, editStatus());
+      const target = composer && forkCore.inspectBranchEditTarget(row, initialView, composer.id);
+      return target && { ...target, ...composer };
+    };
+    const req = {};
+    editRequest = req;
+    let confirmed = false;
+    try {
+      const from = resolve();
+      const warning = uiText(getLang()).branchEditConfirm;
+      if (!from || !warning || typeof window.confirm !== 'function' || window.confirm(warning) !== true) return;
+      confirmed = true;
+      const current = resolve();
+      if (req.cancelled || !current || from.id !== current.id || from.ed !== current.ed ||
+          from.handler !== current.handler || from.stepIndex !== current.stepIndex || from.text !== current.text) return;
+      const revert = current.handler;
+      const result = await revert(current.stepIndex);
+      if (req.cancelled || !branchEditEnabled()) return;
+      if (result !== undefined && result !== true) throw new Error();
+      if (!initialView.isConnected || initialView.getAttribute('data-cascade-id') !== from.id) return;
+      const after = editComposer(initialView, editStatus(), from.text);
+      if (!after) throw new Error();
+      if (after.filled) return; // Some hosts already restore the original text.
+      const focused = document.activeElement;
+      if ((focused && ![document.body, document.documentElement, btn, after.ed].includes(focused)) ||
+          document.hidden || document.hasFocus?.() === false) return;
+      if (!await fillEditDraft(after, from.text, req)) throw new Error();
+    } catch {
+      if (confirmed && !req.cancelled && branchEditEnabled()) {
+        clearEditNotice();
+        editNotice = document.createElement('div');
+        editNotice.className = 'ag-cs-fork-toast ag-cs-branch-edit-notice';
+        editNotice.setAttribute('role', 'status');
+        editNotice.setAttribute('data-ag-no-i18n', '1');
+        editNotice.textContent = uiText(getLang()).branchEditUnavailable;
+        document.body.appendChild(editNotice);
+        editNoticeTimer = setTimeout(clearEditNotice, 5000);
+      }
+    } finally {
+      if (editRequest === req) editRequest = null;
+    }
+  }
+
+  function syncBranchEditButtons() {
+    if (!branchEditEnabled()) { teardownBranchEdit(); return; }
+    globalThis[editCleanupKey] = teardownBranchEdit;
+    const active = new Set();
+    try {
+      const views = document.querySelectorAll(EDIT_VIEW);
+      const state = views.length ? editStatus() : null;
+      for (const view of views) {
+        const composer = editComposer(view, state);
+        if (!composer) continue;
+        for (const row of view.querySelectorAll(EDIT_ROW)) {
+          if (row.closest(EDIT_VIEW) !== view || row.closest(EDIT_EXCLUDE) || row.closest('fieldset[disabled]') ||
+              !forkCore?.inspectBranchEditTarget(row, view, composer.id)) continue;
+          let btn = editButtons.get(row);
+          if (!btn || btn.parentElement !== row) {
+            btn?.remove();
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ag-cs-branch-edit';
+            btn.setAttribute('data-ag-no-i18n', '1');
+            btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 13-.6 3.6 3.6-.6 9-9-3-3-9 9Zm7.5-7.5 3 3"/></svg>';
+            btn.addEventListener('click', ev => onBranchEdit(ev, row, btn));
+            row.appendChild(btn);
+            editButtons.set(row, btn);
+          }
+          const label = uiText(getLang()).branchEditLabel;
+          if (btn.getAttribute('aria-label') !== label) {
+            btn.setAttribute('aria-label', label);
+            btn.title = label;
+          }
+          active.add(row);
+        }
+      }
+    } catch { /* Unknown host shape: retire stale controls. */ }
+    for (const [row, btn] of editButtons) {
+      if (!active.has(row)) { btn.remove(); editButtons.delete(row); }
+    }
+  }
+
   return {
     refreshFileMenus, handleFileMenuResult, clearFileLinkToast, closeFileLinkMenu,
     onDocContextMenu, isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
-    syncConversationForkButtons,
+    syncConversationForkButtons, syncBranchEditButtons, teardownBranchEdit,
     get openFileMenu() { return openFileMenu; },
   };
 });

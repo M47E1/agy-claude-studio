@@ -956,7 +956,7 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
   assert.deepEqual(
     Array.from(subById.efficiency).map((s) => ({ beforeKey: s.beforeKey, titleKey: s.titleKey })),
     [
-      { beforeKey: 'stepTimelineStyle', titleKey: 'subReadingClarity' },
+      { beforeKey: 'compactChatLayout', titleKey: 'subReadingClarity' },
       { beforeKey: 'orchestratorSwitch', titleKey: 'subWorkflowTools' },
     ]
   );
