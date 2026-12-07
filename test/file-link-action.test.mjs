@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { matchesSelector } from './helpers/mock-dom.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -13,47 +14,77 @@ const cdp = require('../src/cdp.js');
 const runtime = cdp.readRuntimeBundle();
 const fileMenu = runtime.slice(runtime.indexOf("  const FILE_MENU_CLS ="), runtime.indexOf('  function isOwnPluginNode('));
 
+function element(tag, attrs = {}) {
+  return {
+    tag, tagName: tag.toUpperCase(), nodeType: 1, attrs: { ...attrs }, style: {}, children: [], handlers: {}, isConnected: true,
+    classList: { contains() { return false; } },
+    setAttribute(key, value) { this.attrs[key] = String(value); },
+    getAttribute(key) { return this.attrs[key] ?? null; },
+    hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+    appendChild(child) { this.children.push(child); child.parentElement = this; return child; },
+    contains(child) { return this === child || this.children.some(c => c.contains(child)); },
+    closest(sel) { for (let el = this; el; el = el.parentElement) if (matchesSelector(el, sel)) return el; return null; },
+    querySelectorAll(sel) { return this.children.flatMap(c => [...(matchesSelector(c, sel) ? [c] : []), ...c.querySelectorAll(sel)]); },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    focus() { this.focused = true; },
+    getClientRects() { return [this.getBoundingClientRect()]; },
+    getBoundingClientRect() { return { width: 180, height: 60, left: 10, top: 12, right: 190, bottom: 72 }; },
+    get offsetWidth() { return 180; }, get offsetHeight() { return 60; },
+    remove() {
+      if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => this !== child);
+      this.isConnected = false;
+    },
+  };
+}
+
 function makeMenuContext() {
   const copied = [];
-  const makeElement = (tag) => ({
-    tag, children: [], style: {}, attrs: {}, handlers: {},
-    setAttribute(key, value) { this.attrs[key] = value; },
-    appendChild(child) { this.children.push(child); child.parent = this; },
-    querySelector() { return this.label ||= {}; },
-    addEventListener(type, handler) { this.handlers[type] = handler; },
-    getBoundingClientRect() { return { width: 100, height: 60 }; },
-    remove() { this.parent.children = this.parent.children.filter((child) => child !== this); },
-  });
-  const body = makeElement('body');
+  const body = element('body');
   const context = vm.createContext({
-    URL, document: { body, createElement: makeElement }, window: {},
+    URL, document: { body, createElement: element, createElementNS: (_, tag) => element(tag), querySelectorAll: sel => body.querySelectorAll(sel) },
+    window: { innerWidth: 900, innerHeight: 700 },
     navigator: { clipboard: { async writeText(value) { copied.push(value); } } },
     getLang: () => 'en', uiText: () => ({ fileMenuCopied: 'Copied' }),
     setTimeout: () => 1, clearTimeout() {},
     cfg: { fileLinkContextMenu: true, binding: '__binding' }, destroyed: false, isOwnPluginNode: () => false,
-    nodeContains: () => false,
+    nodeContains: (el, target) => el.contains(target),
   });
   context.runtime = vm.runInContext(`({
     get cfg() { return cfg; },
     get destroyed() { return destroyed; },
     get openFileMenu() { return openFileMenu; }
   })`, context);
-  const api = vm.runInContext(fileMenu + '\n({ onDocContextMenu, closeFileLinkMenu, clearFileLinkToast })', context);
+  const api = vm.runInContext(fileMenu + '\n({ onDocContextMenu, closeFileLinkMenu, clearFileLinkToast, handleFileMenuResult, refreshFileMenus })', context);
   return { api, context, body, copied };
 }
 
-function contextEvent({ href = '', fiberHref = '', inConversation = true } = {}) {
-  const target = {
-    nodeType: 1, getAttribute: () => href,
-    closest(selector) {
-      if (selector === 'a[href]') return href ? this : null;
-      if (selector.includes('context-scope-mention')) return fiberHref ? this : null;
-      return inConversation ? {} : null;
-    },
-    __reactFiberTest: { memoizedProps: { href: fiberHref } },
-  };
-  return { target, clientX: 10, clientY: 10, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+function eventFor(target, trusted = true) {
+  return { isTrusted: trusted, target, clientX: 10, clientY: 10, preventDefault() { this.prevented = true; }, stopPropagation() {} };
 }
+
+function contextEvent({ href = '', fiberHref = '', inConversation = true } = {}) {
+  const view = element('div', inConversation ? { 'data-testid': 'conversation-view' } : {});
+  const target = view.appendChild(href ? element('a', { href }) : element('span', { 'data-quotable-inline': 'true' }));
+  target.__reactFiber$test = { memoizedProps: { href: fiberHref } };
+  return eventFor(target);
+}
+
+const labelOf = btn => btn.querySelector('span')?.textContent;
+const buttonFor = (menu, label) => menu.querySelectorAll('button').find(b => labelOf(b) === label);
+const openMenu = (fixture, target) => {
+  const ev = eventFor(target);
+  fixture.api.onDocContextMenu(ev);
+  assert.equal(ev.prevented, true, 'expected a matched context menu');
+  return fixture.context.runtime.openFileMenu;
+};
+const pick = (menu, label, trusted = true) => {
+  const button = buttonFor(menu, label);
+  assert.ok(button, 'missing menu button: ' + label);
+  button.handlers.click(eventFor(button, trusted));
+  return button;
+};
+const fixtureEl = (parent, tag, attrs) => parent.appendChild(element(tag, attrs));
 
 test('chat file context menu only copies the local path from a link or mention', async () => {
   const { api, body, copied } = makeMenuContext();
@@ -66,7 +97,7 @@ test('chat file context menu only copies the local path from a link or mention',
     assert.equal(event.prevented, true);
     const menu = body.children[0];
     const buttons = menu.children.filter((child) => child.tag === 'button');
-    assert.equal(buttons.length, 3);
+    assert.equal(buttons.length, 5);
     buttons[2].handlers.click(event);
     await new Promise(setImmediate);
     assert.equal(copied.at(-1), expected);
@@ -269,4 +300,239 @@ test('Windows precompiled native file helper caches cleanly and rejects disallow
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('untrusted gestures, editable controls, malformed local URIs and unmarked fibers preserve native handling', () => {
+  const f = makeMenuContext();
+  const native = ev => { f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  for (const uri of ['file://localhost/tmp/a', 'file:///tmp/%2e%2e/a', 'file:///a%2fb', 'file:///a%22b', 'file:///dir//f',
+    'javascript:void(0)', 'file:///C:/CON.txt', 'file:///C:/x.md:$DATA', 'file:///C:/x%3f.md', 'file:///C:/x.',
+    'file:///a#L0', 'file:///a#L1:C0', 'file:///a#L123456789', 'file:///a#L0-L3', 'file:///a?x', 'file:///' + 'a'.repeat(4096)]) {
+    native(contextEvent({ href: uri }));
+  }
+  const target = contextEvent({ href: 'file:///home/test.md' }).target;
+  native(eventFor(target, false));
+  native(eventFor(fixtureEl(target, 'textarea', {})));
+  const prose = fixtureEl(target.parentElement, 'span', {});
+  prose.__reactFiber$test = { memoizedProps: { href: 'file:///home/test.md' } };
+  native(eventFor(prose));
+  const wrapper = fixtureEl(target.parentElement, 'span', {});
+  const mention = fixtureEl(wrapper, 'bdi', { 'data-quotable-inline': 'true' });
+  wrapper.__reactFiber$test = { memoizedProps: { node: { properties: { href: 'file:///tmp/t.md' } } } };
+  assert.ok(openMenu(f, mention));
+});
+
+test('discovery needs a trusted hover/click; each chosen native file tool is a fixed ID and dispatches once', () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const uri = 'file:///home/notes.md#L24:C2';
+  const menu = openMenu(f, contextEvent({ href: uri }).target);
+  assert.equal(calls.length, 0);
+  const branch = buttonFor(menu, 'Open With');
+  branch.handlers.pointerenter({ isTrusted: false });
+  assert.equal(calls.length, 0);
+  branch.handlers.pointerenter({ isTrusted: true });
+  pick(menu, 'Open With');
+  assert.equal(calls.length, 1);
+  assert.deepEqual([calls[0].source, calls[0].mode, calls[0].uri], ['chat', 'list-tools', uri]);
+  f.api.handleFileMenuResult({ ...calls[0], ok: true, tools: [{ id: 'cursor', label: '<svg onload=x>' },
+    { id: 'cursor' }, { id: 'not-a-tool' }, { id: 'vscode' }] });
+  assert.equal(menu.querySelectorAll('button').filter(b => labelOf(b) === 'Cursor').length, 1);
+  assert.equal(buttonFor(menu, '<svg onload=x>'), undefined);
+  assert.equal(buttonFor(menu, 'not-a-tool'), undefined);
+  assert.ok(buttonFor(menu, 'VS Code'));
+  assert.equal(menu.querySelectorAll('button').every(button => button.children[0].tag === 'svg'), true);
+  const selected = pick(menu, 'Cursor', false);
+  assert.equal(calls.length, 1);
+  pick(menu, 'Cursor');
+  selected.handlers.click(eventFor(selected)); // stale element must not repeat the launch
+  assert.deepEqual([calls.length, calls[1].mode, calls[1].source, calls[1].toolId, calls[1].uri], [2, 'open-with', 'chat', 'cursor', uri]);
+
+  const fileMenu = openMenu(f, contextEvent({ href: uri }).target);
+  pick(fileMenu, 'Copy File Object');
+  assert.equal(calls.at(-1).mode, 'copy-file');
+  assert.equal(calls.at(-1).source, 'chat');
+  assert.deepEqual(f.copied, [], 'must not substitute text copying');
+  f.api.handleFileMenuResult({ ...calls.at(-1), ok: false, reason: 'unsupported-platform' });
+  assert.equal(f.body.children.at(-1).textContent, 'Not supported on this platform');
+});
+
+const treeFixture = f => {
+  const pane = fixtureEl(f.body, 'aside', { 'data-aux-pane-open': 'true' });
+  const tree = fixtureEl(pane, 'div', { role: 'tree' });
+  const row = fixtureEl(tree, 'div', { role: 'treeitem' });
+  row.__reactFiber$test = { type: 'div', stateNode: row, return: { memoizedProps: { node: { type: 'file', path: '/home/me/notes #1.md' } } } };
+  return { pane, tree, row };
+};
+
+test('right tree resolves only local row data under open aux tree; no guess, getter invocation or stale row action', async () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.cfg = { ...f.context.cfg, fileLinkContextMenu: false, fileTreeContextMenu: true };
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const { pane, tree, row } = treeFixture(f);
+  const child = fixtureEl(row, 'span', {});
+  const menu = openMenu(f, child);
+  assert.deepEqual(menu.querySelectorAll('button').map(labelOf), ['Show in folder', 'Copy Full Path', 'Open With', 'Copy File Object', 'Quote to Input']);
+  pick(menu, 'Show in folder');
+  assert.deepEqual([calls[0].source, calls[0].uri], ['tree', 'file:///home/me/notes%20%231.md']);
+  pick(openMenu(f, row), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.deepEqual(f.copied, ['/home/me/notes #1.md']);
+  const parentProps = row.__reactFiber$test.return.memoizedProps;
+  const stale = openMenu(f, row);
+  parentProps.node.path = '/home/me/replacement.md';
+  pick(stale, 'Copy File Object');
+  assert.equal(calls.length, 1);
+  const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  pane.setAttribute('data-aux-pane-open', 'false'); native(row); pane.setAttribute('data-aux-pane-open', 'true');
+  const otherRow = fixtureEl(row, 'div', { role: 'treeitem' });
+  otherRow.__reactFiber$test = { type: 'div', return: row.__reactFiber$test }; native(otherRow);
+  const guessed = fixtureEl(tree, 'div', { role: 'treeitem', 'data-path': '/secret' }); native(guessed);
+  let getterRuns = 0;
+  parentProps.node = { type: 'folder', get path() { getterRuns++; return '/secret'; } };
+  native(row); assert.equal(getterRuns, 0);
+  parentProps.node = { type: 'folder', uri: 'file:///tmp/dir' };
+  const discovery = openMenu(f, row); pick(discovery, 'Open With');
+  const request = calls.at(-1);
+  const before = f.context.cfg;
+  f.context.cfg = { ...before, fileTreeContextMenu: false };
+  f.api.refreshFileMenus(before);
+  native(row);
+  f.context.cfg = before;
+  f.api.handleFileMenuResult({ ...request, ok: true, tools: [{ id: 'finder' }] });
+  assert.equal(f.context.runtime.openFileMenu, null);
+  assert.equal(buttonFor(discovery, 'Finder'), undefined);
+});
+
+function pluginFixture(f) {
+  const main = fixtureEl(f.body, 'main', {});
+  fixtureEl(main, 'nav', { 'data-testid': 'plugins-tabs' });
+  const card = fixtureEl(main, 'div', { 'data-testid': 'installed-plugin-card' });
+  const plugin = { installed: true, installPath: '/home/x/.gemini/config/plugins/plug' };
+  card.__reactFiber$test = { memoizedProps: { plugin } };
+  const control = fixtureEl(card, 'button', { 'data-testid': 'plugin-enabled', role: 'switch', 'aria-checked': 'true' });
+  let clicks = 0;
+  control.click = () => { clicks++; control.setAttribute('aria-checked', control.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); };
+  return { card, plugin, control, clicks: () => clicks };
+}
+
+test('installed-card actions use exact path and native enable switch; stale, disabled and ambiguous cards fall through', async () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.cfg = { ...f.context.cfg, fileLinkContextMenu: false, pluginCardContextMenu: true };
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const { card, plugin, control, clicks } = pluginFixture(f);
+  const native = () => { const ev = eventFor(card); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  const menu = openMenu(f, card);
+  assert.deepEqual(menu.querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path', 'Disable']);
+  pick(menu, 'Open Plugin Folder');
+  assert.deepEqual([calls[0].source, calls[0].mode, calls[0].uri], ['plugin', 'open-plugin', 'file://' + plugin.installPath]);
+  pick(openMenu(f, card), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.deepEqual(f.copied, [plugin.installPath]);
+  pick(openMenu(f, card), 'Disable'); assert.equal(clicks(), 1);
+  const stale = openMenu(f, card); control.setAttribute('aria-checked', 'true');
+  pick(stale, 'Enable'); assert.equal(clicks(), 1);
+  control.setAttribute('aria-checked', 'false'); pick(openMenu(f, card), 'Enable'); assert.equal(clicks(), 2);
+  plugin.installed = false; native(); plugin.installed = true;
+  control.disabled = true; native(); control.disabled = false;
+  const second = fixtureEl(card, 'button', { 'data-testid': 'plugin-enabled', role: 'switch', 'aria-checked': 'true' });
+  native(); second.remove(); card.setAttribute('data-testid', 'marketplace-plugin-card'); native();
+  assert.equal(calls.length, 1);
+});
+
+function composerFixture(view, draft = 'draft') {
+  const box = fixtureEl(view, 'div', { 'data-testid': 'agent-input-box' });
+  const ed = fixtureEl(box, 'div', { contenteditable: 'true', 'data-lexical-editor': 'true' });
+  const model = { draft, updates: 0 };
+  const root = {
+    getTextContent: () => model.draft,
+    selectEnd: () => ({ insertText(value) { model.draft += value; } }),
+  };
+  ed.__lexicalEditor = { _pendingEditorState: { _nodeMap: new Map([['root', root]]) }, update(fn) { model.updates++; fn(); } };
+  return { box, ed, model };
+}
+function imageFixture(f) {
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const message = fixtureEl(view, 'div', { 'data-testid': 'agent-response' });
+  const img = fixtureEl(message, 'img', {});
+  Object.assign(img, { src: 'https://images.test/photo.jpg?signature=SECRET#private', alt: 'My diagram', naturalWidth: 50, naturalHeight: 40, complete: true });
+  return { view, message, img };
+}
+
+test('quote appends through the owning Lexical end selection; preserves drafts in other conversations and refuses composer swaps', () => {
+  const f = makeMenuContext();
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const link = fixtureEl(view, 'a', { href: 'file:///home/x/sample%20page.md#L3:9' });
+  const own = composerFixture(view);
+  const other = composerFixture(fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' }));
+  pick(openMenu(f, link), 'Quote to Input');
+  assert.equal(own.model.draft, 'draft @/home/x/sample page.md'); assert.equal(own.model.updates, 1);
+  assert.equal(other.model.draft, 'draft');
+  const stale = openMenu(f, link);
+  own.box.remove();
+  const replacement = composerFixture(view, 'next');
+  pick(stale, 'Quote to Input');
+  assert.equal(replacement.model.draft, 'next');
+  replacement.ed._agCsComposing = true;
+  pick(openMenu(f, link), 'Quote to Input'); assert.equal(replacement.model.updates, 0);
+  f.context.cfg.fileTreeContextMenu = true;
+  const { row } = treeFixture(f);
+  pick(openMenu(f, row), 'Quote to Input'); // two visible primary composers is ambiguous
+  assert.equal(replacement.model.updates, 0); assert.equal(other.model.updates, 0);
+});
+
+test('image menu scopes both message roles; no reads on context or quote; blob/data quotes never leak raw payloads', () => {
+  const f = makeMenuContext(); const { img, message, view } = imageFixture(f);
+  const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  native(img); f.context.cfg.imageContextMenu = true;
+  const own = composerFixture(view);
+  assert.deepEqual(openMenu(f, img).querySelectorAll('button').map(labelOf), ['Quote to Input', 'Copy PNG', 'Save As']);
+  pick(f.context.runtime.openFileMenu, 'Quote to Input');
+  assert.equal(own.model.draft, 'draft https://images.test/photo.jpg');
+  message.setAttribute('data-testid', 'user-message-bubble'); img.src = 'data:image/png;base64,AAAA';
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.ok(own.model.draft.endsWith('[Image 1: My diagram]'));
+  assert.doesNotMatch(own.model.draft, /AAAA|base64|signature|SECRET/);
+  message.setAttribute('data-testid', 'toolbar'); native(img);
+  message.setAttribute('data-testid', 'agent-response'); img.src = 'javascript:bad()'; native(img);
+  const composerImg = fixtureEl(own.ed, 'img', {}); composerImg.src = 'file:///tmp/test.png'; native(composerImg);
+});
+
+test('explicit image actions copy/save a displayed PNG without network access; refuse tainted, oversized and stale targets', async () => {
+  const f = makeMenuContext(); f.context.cfg.imageContextMenu = true;
+  const { img } = imageFixture(f);
+  const writes = [], downloads = [], revoked = [];
+  let draws = 0, tainted = false, complete = null, immediate = true;
+  const png = { type: 'image/png' };
+  Object.assign(f.context, { fetch: assert.fail, ClipboardItem: class { constructor(types) { this.types = types; } },
+    URL: class extends URL { static createObjectURL(val) { assert.equal(val, png); return 'blob:fixture'; } static revokeObjectURL(url) { revoked.push(url); } },
+  });
+  f.context.navigator.clipboard.write = async items => { writes.push(await items[0].types['image/png']); };
+  f.context.document.createElement = tag => {
+    if (tag === 'canvas') return { getContext: () => ({ drawImage(el) { assert.equal(el, img); draws++; } }),
+      toBlob(cb, mime) { assert.equal(mime, 'image/png'); if (tainted) throw Error('SecurityError'); if (immediate) cb(png); else complete = cb; } };
+    const n = element(tag);
+    if (tag === 'a') n.click = () => downloads.push([n.href, n.download]);
+    return n;
+  };
+  const menu = openMenu(f, img);
+  assert.equal(draws, 0);
+  pick(menu, 'Copy PNG'); await new Promise(setImmediate);
+  assert.deepEqual(writes, [png]);
+  pick(openMenu(f, img), 'Save As'); await new Promise(setImmediate);
+  assert.deepEqual(downloads, [['blob:fixture', 'My diagram.png']]);
+  tainted = true; pick(openMenu(f, img), 'Save As'); await new Promise(setImmediate);
+  assert.equal(downloads.length, 1);
+  tainted = false; img.naturalWidth = 20000; pick(openMenu(f, img), 'Copy PNG'); await new Promise(setImmediate);
+  assert.equal(writes.length, 1); assert.equal(draws, 3);
+  img.naturalWidth = 64; immediate = false;
+  pick(openMenu(f, img), 'Save As');
+  const old = f.context.cfg;
+  f.context.cfg = { ...old, imageContextMenu: false };
+  f.api.refreshFileMenus(old);
+  f.context.cfg = old;
+  complete(png); await new Promise(setImmediate);
+  assert.deepEqual(revoked, ['blob:fixture']);
+  assert.equal(downloads.length, 1);
+  assert.equal(f.body.querySelector('[role="status"]'), null);
 });

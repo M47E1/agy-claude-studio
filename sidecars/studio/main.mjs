@@ -41,6 +41,7 @@ import {
   openInspectorFileApi,
   performEnvironmentActionApi,
 } from './server/workspace-inspector.mjs';
+import { performFileMenuAction } from './server/file-menu.mjs';
 import { readStudioHtml } from './server/html-bundle.mjs';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate', 'Referrer-Policy': 'no-referrer' };
@@ -94,6 +95,7 @@ function registerStudioApis(app, ResponseClass = globalThis.Response) {
   api('/api/conversation-inspector', async (data) => {
     return getConversationInspectorApi({ conversationId: String(data?.conversationId || '').trim() });
   });
+  api('/api/file-menu/action', (data) => performFileMenuAction(data));
   api('/api/open-file', async (data) => openInspectorFileApi(data));
   api('/api/env/action', async (data) => performEnvironmentActionApi(data));
   api('/api/scripts/list', () => getScriptsApi());

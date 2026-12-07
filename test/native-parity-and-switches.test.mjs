@@ -50,6 +50,9 @@ const ALL_OFF_CONFIG = {
   orchestratorSwitch: false,
   pluginPageTranslate: false,
   fileLinkContextMenu: false,
+  imageContextMenu: false,
+  pluginCardContextMenu: false,
+  fileTreeContextMenu: false,
   conversationFork: false,
   thoughtTranslate: false,
   thoughtAutoTranslate: false,
@@ -544,6 +547,9 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'orchestratorSwitch',
     'toolbarPluginPin',
     'fileLinkContextMenu',
+    'imageContextMenu',
+    'pluginCardContextMenu',
+    'fileTreeContextMenu',
     'conversationFork',
     'quotaAutoRetry',
     'compactEnhance',
@@ -613,7 +619,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/8 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/11 on');
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
   assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {

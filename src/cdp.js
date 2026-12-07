@@ -176,6 +176,9 @@ const DEFAULT_CONFIG = {
   orchestratorSwitch: true,
   pluginPageTranslate: true,
   fileLinkContextMenu: true,
+  imageContextMenu: false,
+  pluginCardContextMenu: false,
+  fileTreeContextMenu: false,
   conversationFork: true,
   thoughtTranslate: true,
   thoughtAutoTranslate: false,
@@ -228,6 +231,9 @@ const CONFIG_VALIDATORS = {
   orchestratorSwitch: 'boolean',
   pluginPageTranslate: 'boolean',
   fileLinkContextMenu: 'boolean',
+  imageContextMenu: 'boolean',
+  pluginCardContextMenu: 'boolean',
+  fileTreeContextMenu: 'boolean',
   conversationFork: 'boolean',
   thoughtTranslate: 'boolean',
   thoughtAutoTranslate: 'boolean',
@@ -837,21 +843,54 @@ function trackBindingSource(session, page) {
   });
   session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => worlds.delete(executionContextId));
   session.on('Runtime.executionContextsCleared', () => worlds.clear());
-  const verify = async (id, fileAction = true) => {
+  const documentFor = async (id, fileAction = true) => {
     const world = worlds.get(id);
-    if (!world || page.type !== 'page' || !isAntigravityPageTarget(page)) return false;
+    if (!world || page.type !== 'page' || !isAntigravityPageTarget(page)) return null;
     const tree = await session.send('Page.getFrameTree').catch(() => null);
     const frame = tree?.frameTree?.frame;
     return !session.closed && worlds.get(id) === world && frame?.id === world.auxData.frameId &&
-      !frame.parentId && (fileAction ? isFileActionDocument(page, frame.url) : isAntigravityPageTarget({ ...page, url: frame.url }));
+      !frame.parentId && (fileAction ? isFileActionDocument(page, frame.url) : isAntigravityPageTarget({ ...page, url: frame.url }))
+      ? frame : null;
   };
+  const allowed = async (id, fileAction = true) => Boolean(await documentFor(id, fileAction));
+  allowed.documentFor = documentFor;
   // CDP's numeric IDs can be reused after navigation. Keep outbound replies
   // pinned to the original globally unique context, or do not deliver them.
-  verify.contextToken = id => {
+  allowed.contextToken = id => {
     const token = worlds.get(id)?.uniqueId;
     return typeof token === 'string' && token ? token : null;
   };
-  return verify;
+  return allowed;
+}
+
+// Both Node watchers use one gate. Recheck the exact initiating document after async
+// workspace lookup, and return the response ONLY to its original execution context.
+async function handleFileMenuBinding({ msg, session, executionContextId, trustedSource, enabled, action }) {
+  const { requestId, mode } = msg || {};
+  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) ||
+      typeof mode !== 'string' || mode.length > 20 || !enabled()) return;
+  const frame = await trustedSource.documentFor(executionContextId, true);
+  if (!frame) return;
+  const stillCurrent = async () => {
+    if (!enabled() || session.closed) return false;
+    const live = await trustedSource.documentFor(executionContextId, true);
+    return Boolean(live && live.url === frame.url && live.loaderId === frame.loaderId);
+  };
+  // A renderer payload cannot authorize an artifact directory by supplying someone else's conversation ID.
+  const conversationId = /^\/c\/([a-f0-9-]{36})\/?$/i.exec(new URL(frame.url).pathname)?.[1] || '';
+  let result;
+  try {
+    const perform = action || (await import('../sidecars/studio/server/file-menu.mjs')).performFileMenuAction;
+    result = await perform(msg, { stillCurrent, conversationId });
+  } catch { result = { ok: false, reason: 'unavailable' }; }
+  if (!await stillCurrent()) return;
+  const reply = { requestId, mode, ok: result.ok === true };
+  if (result.reason) reply.reason = result.reason;
+  if (mode === 'list-tools' && reply.ok) reply.tools = result.tools;
+  await session.send('Runtime.evaluate', {
+    contextId: executionContextId,
+    expression: 'window.__agClaudeStudio?.onFileLinkActionResult?.(' + JSON.stringify(reply) + ')',
+  }).catch(() => {});
 }
 
 class CdpSession {
@@ -2234,7 +2273,7 @@ function resolveLocalFileUri(rawInput, platform = process.platform) {
   return value.slice(1).replace(/\//g, '\\');
 }
 
-function prepareLocalFileAction({ mode, target, platform = process.platform, fsApi = fs } = {}) {
+function prepareLocalFileAction({ mode, target, platform = process.platform, fsApi = fs, childEnv = process.env } = {}) {
   let resolved = resolveLocalFileUri(target, platform);
   if (!resolved || (mode !== 'open' && mode !== 'reveal')) return { ok: false, reason: 'invalid-path', mode };
   if (platform === 'win32') {
@@ -2242,7 +2281,7 @@ function prepareLocalFileAction({ mode, target, platform = process.platform, fsA
     // helper checks drive type and each component before querying the target.
     const command = 'try { Add-Type -LiteralPath $env:AGY_FILE_HELPER -ErrorAction Stop; if ([AgyClaudeStudio.WindowsFileAction]::Run($env:AGY_FILE_URI,$env:AGY_FILE_MODE)) { exit 0 } } catch {}; exit 1';
     const bin = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    return { ok: true, mode, bin, args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], options: { windowsHide: true, stdio: 'ignore', env: { ...process.env, AGY_FILE_HELPER: path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'), AGY_FILE_URI: target, AGY_FILE_MODE: mode } } };
+    return { ok: true, mode, bin, args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], options: { windowsHide: true, stdio: 'ignore', env: { ...childEnv, AGY_FILE_HELPER: path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'), AGY_FILE_URI: target, AGY_FILE_MODE: mode } } };
   }
   let stat;
   try {
@@ -2257,7 +2296,7 @@ function prepareLocalFileAction({ mode, target, platform = process.platform, fsA
   // Explicit Finder for directories: an unlisted package can never launch itself.
   const args = mac ? (mode === 'reveal' ? ['-R', resolved] : dir ? ['-a', 'Finder', resolved] : [resolved])
     : [mode === 'reveal' ? path.posix.dirname(resolved) : resolved];
-  return { ok: true, mode, bin: mac ? '/usr/bin/open' : 'xdg-open', args, options: { detached: true, stdio: 'ignore' } };
+  return { ok: true, mode, bin: mac ? '/usr/bin/open' : '/usr/bin/xdg-open', args, options: { detached: true, stdio: 'ignore', env: childEnv } };
 }
 
 const WINDOWS_FILE_ACTION_MAIN_CS = [
@@ -2448,7 +2487,7 @@ function openLocalFileActionAsync(options = {}) {
       return new Promise((resolve) => {
         let child;
         try {
-          child = spawnFn(explorerCmd.bin, explorerCmd.args, explorerCmd.options);
+          child = spawnFn(explorerCmd.bin, explorerCmd.args, { ...explorerCmd.options, env: options.childEnv || process.env });
         } catch {
           resolve(null);
           return;
@@ -2542,6 +2581,7 @@ module.exports = {
   SWARM_SIDECAR_URL_PREFIX,
   isAntigravityPageTarget,
   trackBindingSource,
+  handleFileMenuBinding,
   isInjectableTarget,
   listPages,
   detectAntigravityProcess,

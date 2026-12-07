@@ -493,7 +493,13 @@ async function watch({
             return;
           }
           const fileAction = msg?.action === 'fileLinkAction';
-          if ((fileAction || msg?.key === 'fileLinkContextMenu') && !await trustedSource(executionContextId, fileAction)) return;
+          if (fileAction) {
+            await cdpApi.handleFileMenuBinding({
+              msg, session, executionContextId, trustedSource, enabled: () => !entry.retired && enabled(),
+            });
+            return;
+          }
+          if (['fileLinkContextMenu', 'fileTreeContextMenu', 'pluginCardContextMenu'].includes(msg?.key) && !await trustedSource(executionContextId, false)) return;
           if (msg && msg.action === 'syncPeriodicElements') {
             const requestId = String(msg.requestId || '');
             if (periodicSyncInFlight) return;
@@ -544,22 +550,6 @@ async function watch({
                 periodicSyncInFlight = false;
               }
             })();
-            return;
-          }
-          if (msg && msg.action === 'fileLinkAction') {
-            const mode = msg.mode;
-            if (mode !== 'open' && mode !== 'reveal') return;
-            const requestId = String(msg.requestId || '').slice(0, 100);
-            const resultExpr = (result) => `window.__agClaudeStudio?.onFileLinkActionResult?.(${JSON.stringify({ requestId, ...result })})`;
-            (async () => {
-              let result = { ok: false, reason: 'unsupported' };
-              if (cdpApi.readConfig().fileLinkContextMenu !== false) {
-                result = await cdpApi.openLocalFileActionAsync({ mode, target: msg.uri });
-              }
-              if (!session.closed && requestId) {
-                await session.evaluate(resultExpr({ ok: Boolean(result.ok), mode })).catch(() => {});
-              }
-            })().catch(() => {});
             return;
           }
           const { key, value } = msg;

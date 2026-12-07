@@ -41,7 +41,7 @@ flowchart TD
 
     subgraph Studio["Studio Sidecar 控制室 (sidecars/studio/)"]
         Main["main.mjs (入口与路由)"]
-        Server["server/*.mjs (11 个后端模块)"]
+        Server["server/*.mjs (12 个后端模块)"]
         Bundle["server/html-bundle.mjs (单响应 HTML 拼装)"]
         UI["ui/index.template.html + styles/*.css (9) + scripts/*.js (13)"]
         Fallback["index.html (旧进程重启过渡静态页)"]
@@ -108,7 +108,7 @@ flowchart TD
 | 5 语种全局汉化 / 翻译保护 | `runtime/page-translation.js`, `i18n-core.js`, `i18n-locales.js`, `i18n-sync.js` | — | `sync-apis.mjs` | `ui/scripts/localization.js` |
 | 思考链 AI 翻译 | `runtime/thought-translation.js`, `ai-translate-core.js` | `styles/thought-translation.css` | `integrations.mjs` | `ui/styles/translation.css`, `ui/scripts/translation.js` |
 | 额度感知与自动重试 / 流式步骤 / 对话分叉 | `runtime/quota-retry.js`, `quota-retry-core.js`, `runtime/stream-steps.js`, `stream-steps-core.js`, `fork-core.js` | `styles/quota.css`, `styles/stream-steps-and-fork.css` | `live-tasks.mjs` | `ui/styles/activity.css`, `ui/scripts/live-tasks.js` |
-| 文件链接右键菜单 / 本地脚本输出 / 手机推送 | `runtime/chat-actions.js`, `runtime/script-output.js`, `scripts-core.js`, `notify-core.js` | `styles/chat-tools.css` | `integrations.mjs`, `cdp-bridge.mjs` | `ui/styles/tasks-and-scripts.css`, `ui/scripts/scripts.js`, `ui/scripts/notifications.js` |
+| 文件、图片、插件及文件树右键菜单 / 本地脚本输出 / 手机推送 | `runtime/chat-actions.js`, `runtime/script-output.js`, `scripts-core.js`, `notify-core.js` | `styles/chat-tools.css` | `file-menu.mjs`, `integrations.mjs`, `cdp-bridge.mjs` | `ui/styles/tasks-and-scripts.css`, `ui/scripts/scripts.js`, `ui/scripts/notifications.js` |
 | Studio 设置表单 / 在线自更新 / 宿主重拉 | `cdp.js`, `watcher-core.js`, `lifecycle.js` | — | `updater.mjs`, `host-services.mjs`, `html-bundle.mjs`, `shared.mjs` | `ui/styles/settings-controls.css`, `ui/styles/settings-layout.css`, `ui/styles/responsive.css`, `ui/scripts/settings-state.js`, `ui/scripts/settings-form.js`, `ui/scripts/actions.js`, `ui/scripts/update-and-chrome.js` |
 
 ---
@@ -199,6 +199,7 @@ flowchart TD
 - `sidecars/studio/server/integrations.mjs` — 脚本工具箱 CRUD/执行、手机推送与思考链 AI 翻译配置及测试 API。
 - `sidecars/studio/server/live-tasks.mjs` — 当前会话与后台活跃任务聚合 API。
 - `sidecars/studio/server/workspace-git.mjs` — 工作区 Git 分支、状态与变更读取。
+- `sidecars/studio/server/file-menu.mjs` — Node 守护与 Sidecar POST 共用的文件菜单服务：按宿主工作区或已安装插件目录授权；固定工具发现与原生打开 / 复制。
 - `sidecars/studio/server/workspace-inspector.mjs` — 对话工作区检查器、文件打开与环境操作 API。
 
 ### 3.6 Sidecar 控制室前端 (`sidecars/studio/ui/` + `sidecars/studio/index.html`)

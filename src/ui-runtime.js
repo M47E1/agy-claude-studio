@@ -64,6 +64,7 @@
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
+      !['imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu'].some(key => cfg[key] === true) &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
@@ -311,8 +312,8 @@
     onDocQuotaCompositionStart, onDocQuotaCompositionEnd, isQuotaEntryActive,
     disarmQuotaRetryEntry, checkQuotaRetryConversationSwitches, cancelQuotaRetryForComposer,
     clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
-    syncWorkedForSummaries, syncQuotaAutoRetry, teardownQuotaAutoRetry, pendingFileActions,
-    clearFileLinkToast, showFileLinkToast, closeFileLinkMenu, onDocContextMenu,
+    syncWorkedForSummaries, syncQuotaAutoRetry, teardownQuotaAutoRetry, refreshFileMenus, handleFileMenuResult,
+    clearFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, closeScriptOutputCard, showScriptOutputInChat,
   } = runtime;
@@ -1564,16 +1565,7 @@
 
   const api = {
     onFileLinkActionResult(result) {
-      if (runtime.destroyed || cfg.fileLinkContextMenu === false) return;
-      const requestId = String(result?.requestId || '');
-      const pending = pendingFileActions.get(requestId);
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      pendingFileActions.delete(requestId);
-      const text = uiText(getLang());
-      showFileLinkToast(result.ok
-        ? (pending.mode === 'open' ? (text.fileMenuOpened || 'File opened') : (text.fileMenuRevealed || 'Shown in folder'))
-        : (text.fileMenuActionFailed || 'File action failed'), !result.ok);
+      handleFileMenuResult(result);
     },
     onAiTranslateResult(res) {
       if (runtime.destroyed) return;
@@ -1689,18 +1681,14 @@
   };
 
   function refresh(next) {
+    const previous = cfg;
     cfg = next;
     if (cfg.usageStatsEnabled === false) runtime.cancelNativeQuotaRefresh();
+    refreshFileMenus(previous);
     hydrateToolbarPluginIcons(cfg.pinnedPluginIcons);
     if (!lifecycleStarted) return;
     applyRootAttrs();
     if (typeof invalidateEffortCutCache === 'function') invalidateEffortCutCache();
-    if (cfg.fileLinkContextMenu === false) {
-      if (runtime.openFileMenu) closeFileLinkMenu();
-      for (const pending of pendingFileActions.values()) clearTimeout(pending.timer);
-      pendingFileActions.clear();
-      clearFileLinkToast();
-    }
     if (cfg.thoughtTranslate === false && typeof teardownThoughtTranslate === 'function') {
       if (typeof hasActiveThoughtTranslateState !== 'function' || hasActiveThoughtTranslateState()) teardownThoughtTranslate();
     }
@@ -1723,8 +1711,7 @@
   }
 
   function destroy() {
-    for (const pending of pendingFileActions.values()) clearTimeout(pending.timer);
-    pendingFileActions.clear();
+    refreshFileMenus(cfg, true);
     teardownCore();
     for (const fn of [
       teardownPinnedStudioDock,
