@@ -451,7 +451,12 @@
     </div>
 
     <div class="footer-actions">
-      <button class="ghost-reset" id="btn-reset"></button>
+      <button type="button" class="ghost-reset" id="btn-reset" aria-controls="reset-prompt" aria-expanded="false">恢复默认设置</button>
+      <div id="reset-prompt" role="group" aria-labelledby="reset-description" hidden>
+        <p id="reset-description"></p>
+        <button type="button" class="ghost-reset" id="btn-reset-cancel"></button>
+        <button type="button" class="update-pill-btn" id="btn-reset-confirm"></button>
+      </div>
     </div>
       </div>
     </div>

@@ -159,9 +159,9 @@ flowchart TD
 - `src/runtime/dock.js` — 独立三栏常驻 Claude Studio 侧栏与防遮挡布局。
 - `src/runtime/composer-layout.js` — 输入框布局、主卡片/会话的小螃蟹同步、悬浮胶囊与窄宽适配。原生环读数只写属性；仅对归属明确的手动面板挂载 /compact。程序刷新短暂隐藏自己打开的面板，释放后恢复宿主控制。
 - `src/runtime/page-translation.js` — DOM 增量全局汉化与第三方区域保护跳过。
-- `src/runtime/thought-translation.js` — 思考过程卡片折叠区双语翻译与流式渲染。
+- `src/runtime/thought-translation.js` — 通过 `runtime/stream-steps.js` 的共用面板识别定位思考正文；翻译框与原文节点配对，宿主复用节点时恢复原文。
 - `src/runtime/quota-retry.js` — 被动额度展示卡片与限流自动重试交互。
-- `src/runtime/stream-steps.js` — 流式工具步骤折叠条、状态汇总与对话分叉按钮。
+- `src/runtime/stream-steps.js` — 流式步骤折叠条与汇总；只读 Fiber 获取工具分组计数，以 CSS 伪元素展示。时间线启用时可暂时禁用相邻且等效的匿名会话样式表，不移动宿主节点，停用时恢复。
 - `src/runtime/chat-actions.js` — 对话本地文件链接右键菜单、灯箱交互与 `FILE_MENU_CLS` 边界。
 - `src/runtime/script-output.js` — 本地脚本执行结果在对话区的浮层/卡片展示。
 - `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 16 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。

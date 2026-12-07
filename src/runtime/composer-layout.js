@@ -13,7 +13,8 @@
     hasAnySurroundHudEnabled, syncSurroundHud, closeEffortPopover, getModelFiberProps,
     stripEffortBadgeSuffix, findModelEffortBadgeSpan, isModelButtonLocked, syncPeriodicTrigger,
     syncOrchestratorSwitch, syncSmoothCaret, syncCrabClearance, cleanupUsageMonitorFooterSplit,
-    syncPinRightPane, findHomeRoot, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
+    syncPinRightPane, setAttrIfChanged, removeAttrIfPresent,
+    findHomeRoot, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
   } = runtime;
 
   function commitComposerHud(card, footer, data, { isPrimary = false, turnBadgeData = undefined } = {}) {
@@ -298,7 +299,7 @@
             p.setAttribute('data-ag-cs-placeholder', text);
           }
         } else {
-          p.removeAttribute('data-ag-cs-placeholder');
+          removeAttrIfPresent(p, 'data-ag-cs-placeholder');
         }
       }
 
@@ -438,7 +439,7 @@
           footer.removeAttribute('data-ag-cs-has-hud-widgets');
         }
         const composerShell = card.closest?.('#antigravity\\.agentSidePanelInputBox') || card.parentElement;
-        if (composerShell) composerShell.removeAttribute('data-ag-cs-rim');
+        if (composerShell) removeAttrIfPresent(composerShell, 'data-ag-cs-rim');
         if (hudSuppressed) {
           if (card === primaryCard) clearTurnBadges();
           if (runtime.openPopover) closeContextPopover();
@@ -547,13 +548,13 @@
       const speedEl = statsBtn.querySelector('.ag-cs-stat-speed');
       const totalEl = statsBtn.querySelector('.ag-cs-stat-total');
       const cacheEl = statsBtn.querySelector('.ag-cs-stat-cache');
-      if (turnsEl) turnsEl.textContent = turnsTxt;
+      if (turnsEl && turnsEl.textContent !== turnsTxt) turnsEl.textContent = turnsTxt;
       if (speedEl) {
-        speedEl.textContent = speedTxt;
+        if (speedEl.textContent !== speedTxt) speedEl.textContent = speedTxt;
         speedEl.style.display = speedTxt ? '' : 'none';
       }
-      if (totalEl) totalEl.textContent = totalTxt;
-      if (cacheEl) cacheEl.textContent = cacheTxt;
+      if (totalEl && totalEl.textContent !== totalTxt) totalEl.textContent = totalTxt;
+      if (cacheEl && cacheEl.textContent !== cacheTxt) cacheEl.textContent = cacheTxt;
     }
 
     if (resolveEffectiveRingMode(runtime.cfg.ringMode) === 'off') {
@@ -605,11 +606,11 @@
     }
     if (ringBtn.getAttribute('data-ag-cs-ring-key') !== ringKey) {
       ringBtn.setAttribute('data-ag-cs-ring-key', ringKey);
-      ringBtn.setAttribute('data-ring-mode', ring.mode);
-      ringBtn.setAttribute('data-ring-display', ringDisplay);
-      if (lowCtxRingAttr) ringBtn.setAttribute('data-ctx-low', lowCtxRingAttr);
-      else ringBtn.removeAttribute('data-ctx-low');
-      ringBtn.setAttribute('title', ringTitle);
+      setAttrIfChanged(ringBtn, 'data-ring-mode', ring.mode);
+      setAttrIfChanged(ringBtn, 'data-ring-display', ringDisplay);
+      if (lowCtxRingAttr) setAttrIfChanged(ringBtn, 'data-ctx-low', lowCtxRingAttr);
+      else removeAttrIfPresent(ringBtn, 'data-ctx-low');
+      setAttrIfChanged(ringBtn, 'title', ringTitle);
       if (ringBtn._agCsGraphicKey !== graphicKey) {
         const updateSingle = !dual && ringBtn._agCsGraphicKey && !ringBtn.hasAttribute('data-ring-dual');
         ringBtn._agCsGraphicKey = graphicKey;
@@ -622,8 +623,8 @@
           fill.setAttribute('stroke-dasharray', ringDasharray(5.5, pct));
           label.textContent = `${pctRound}%`;
         } else {
-          if (dual) ringBtn.setAttribute('data-ring-dual', '1');
-          else ringBtn.removeAttribute('data-ring-dual');
+          if (dual) setAttrIfChanged(ringBtn, 'data-ring-dual', '1');
+          else removeAttrIfPresent(ringBtn, 'data-ring-dual');
           ringBtn.innerHTML = `${dual ? dualRingSvg(dual, 'pct') : singleRingSvg(pct, strokeColor)}<span>${pctRound}%</span>`;
         }
       }

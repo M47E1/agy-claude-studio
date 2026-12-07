@@ -1023,8 +1023,8 @@
       const ctxUsedPctRound = Math.round(ring.contextUsedPct);
       const isLowCtx = Boolean((d.calls > 0 || ring.usedTokens > 0) && ring.contextRemainingPct <= 20);
       const lowCtxAttr = isLowCtx ? (ring.contextRemainingPct <= 10 ? 'danger' : 'warn') : '';
-      if (lowCtxAttr) topBar.setAttribute('data-ctx-low', lowCtxAttr);
-      else topBar.removeAttribute('data-ctx-low');
+      if (lowCtxAttr) runtime.setAttrIfChanged(topBar, 'data-ctx-low', lowCtxAttr);
+      else runtime.removeAttrIfPresent(topBar, 'data-ctx-low');
       const ctxColor = ctxRemPctRound <= 10 ? '#dc3c3d' : ctxRemPctRound <= 30 ? 'var(--ag-cs-warn-fg, #9a5b13)' : '#257de0';
       const windows = ring.dualQuota;
       const buckets = [];
@@ -1059,8 +1059,8 @@
         [d.sysTokens, d.toolsTokens, chatMsgs, d.toolResultsTokens, d.overheadTokens, draftEst.tokens].forEach((value, i) => {
           hud.segments[i].style.width = pctOf(value) + '%';
         });
-        if (lowCtxAttr) hud.compact.setAttribute('data-ctx-low', lowCtxAttr);
-        else hud.compact.removeAttribute('data-ctx-low');
+        if (lowCtxAttr) runtime.setAttrIfChanged(hud.compact, 'data-ctx-low', lowCtxAttr);
+        else runtime.removeAttrIfPresent(hud.compact, 'data-ctx-low');
         syncTopQuota(hud, card, buckets, windows, ui, lang + '|' + quotaKey);
       }
     } else if (topBar) {
@@ -1106,8 +1106,10 @@
     let rimBar = card.querySelector('.ag-cs-hud-rim-progress');
     if (runtime.cfg.hudRimProgress === true) {
       if (composerShell) {
-        composerShell.setAttribute('data-ag-cs-rim', '1');
-        composerShell.style.setProperty('--ag-cs-rim-color', ring.color);
+        runtime.setAttrIfChanged(composerShell, 'data-ag-cs-rim', '1');
+        if (composerShell.style.getPropertyValue('--ag-cs-rim-color') !== ring.color) {
+          composerShell.style.setProperty('--ag-cs-rim-color', ring.color);
+        }
       }
       const rimHost = card.querySelector(':scope > div.relative.w-full') || card;
       if (rimHost) {

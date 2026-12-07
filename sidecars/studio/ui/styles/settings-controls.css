@@ -393,6 +393,18 @@
       margin-top: 12px;
       padding: 6px 0 12px;
     }
+    .footer-actions [hidden] {
+      display: none;
+    }
+    #reset-prompt {
+      text-align: center;
+    }
+    #reset-description {
+      margin: 0 0 6px;
+      color: var(--muted-fg);
+      font-size: 12px;
+      line-height: 1.5;
+    }
     .update-card-body {
       padding: 4px 0 16px;
       display: flex;
