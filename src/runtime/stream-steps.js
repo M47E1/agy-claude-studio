@@ -11,8 +11,11 @@
   const taggedWfSummaryEls = new Set();
   const taggedWfRowSummaryEls = new Set();
   const taggedGroupCountEls = new Set();
-  const EXPLICIT_RESPONSE = '[data-testid="planner-response-text"], .planner-response-text, [data-testid="agent-response"]';
-  const RESPONSE = `${EXPLICIT_RESPONSE}, .select-text.md-divider-spacing`;
+  const AGENT_SHELL = '[data-testid="agent-response"]';
+  const PLANNER_PROSE = '[data-testid="planner-response-text"], .planner-response-text';
+  const WEAK_PROSE = '.select-text.md-divider-spacing';
+  const EXPLICIT_RESPONSE = `${PLANNER_PROSE}, ${AGENT_SHELL}`;
+  const RESPONSE = `${EXPLICIT_RESPONSE}, ${WEAK_PROSE}`;
   const COLLAPSIBLE = '[data-testid="thinking-collapsible-trigger"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"]';
   const NON_TOOL = `${RESPONSE}, ${COLLAPSIBLE}, [data-testid="agent-loading"]`;
   const WORKED_BUTTON = 'button[data-testid="worked-for-collapsible"]';
@@ -214,14 +217,17 @@
   }
 
   function contentPanel(el) {
-    if (el?.tagName !== 'DIV' ||
-        el.matches(`${RESPONSE}, [data-step-index], [role="button"], [data-testid="agent-loading"]`) ||
-        isPlanChipSlot(el)) return null;
+    if (el?.tagName !== 'DIV') return null;
     // A neighbouring answer may be wrapped. A real card, however, can contain
     // intermediate planner replies inside its OWN indexed steps, alongside tools.
     // A real thought scroll panel (overflow-y-auto) can also host Markdown with
     // .select-text.md-divider-spacing typography without being a final reply.
-    const childResponseSel = el.classList.contains('overflow-y-auto') ? EXPLICIT_RESPONSE : RESPONSE;
+    // At the response shell itself a scrollable sibling can be the final answer,
+    // not a dedicated card. Nested thought cards inside that shell remain eligible.
+    const dedicatedScroll = el.classList.contains('overflow-y-auto') && !el.parentElement?.matches(EXPLICIT_RESPONSE);
+    const childResponseSel = dedicatedScroll ? EXPLICIT_RESPONSE : RESPONSE;
+    if (el.matches(`${childResponseSel}, [data-step-index], [role="button"], [data-testid="agent-loading"]`) ||
+        isPlanChipSlot(el)) return null;
     let embeddedReply = false;
     for (const child of el.children) {
       if (child.matches(childResponseSel) || child.matches(WORKED_BUTTON)) return null;
@@ -233,7 +239,7 @@
         embeddedReply = true;
       }
     }
-    if (embeddedReply && !el.classList.contains('overflow-y-auto') &&
+    if (embeddedReply && !dedicatedScroll &&
         !el.querySelector(COLLAPSIBLE) &&
         !Array.from(el.querySelectorAll('[data-step-index]')).some(step =>
           !step.matches(RESPONSE) && !step.querySelector(RESPONSE))) return null;
@@ -261,7 +267,9 @@
   function isOwnedStepHeader(el, stepEl) {
     return el && el.matches(HEADER) && !runtime.isOwnPluginNode(el) &&
       el.closest('[data-step-index]') === stepEl &&
-      !el.closest(`${RESPONSE}, ${COLLAPSIBLE}, [data-testid="agent-loading"], [data-testid="step-plan-chip"], pre, code`);
+      // An agent-response may be the entire turn; only a shell IN this step is a reply.
+      !stepEl.contains(el.closest(AGENT_SHELL)) &&
+      !el.closest(`${PLANNER_PROSE}, ${WEAK_PROSE}, ${COLLAPSIBLE}, [data-testid="agent-loading"], [data-testid="step-plan-chip"], pre, code`);
   }
 
   function findStepHeader(stepEl) {

@@ -800,6 +800,11 @@ test('timeline uses owned header candidates and immediate panel slots, not contr
   const outerHeader = tag('button', {}, 'Read outer');
   build(nested, outerHeader);
 
+  const shell = tag('div', { 'data-testid': 'agent-response' });
+  const realHeader = tag('button', {}, 'Edited inside a message');
+  body.appendChild(shell);
+  shell.appendChild(build(realHeader));
+
   const unsafe = [];
   for (const [attrs, className] of [
     [{ 'data-testid': 'planner-response-text' }, ''],
@@ -823,6 +828,7 @@ test('timeline uses owned header candidates and immediate panel slots, not contr
   assert.equal(fallback.getAttribute('data-ag-cs-step-icon'), 'terminal');
   assert.equal(detail.getAttribute('data-ag-cs-step-body'), 'tool-detail');
   assert.equal(role.getAttribute('data-ag-cs-step-icon'), 'edit');
+  assert.equal(realHeader.getAttribute('data-ag-cs-step-icon'), 'edit', 'agent-response can wrap real tool steps');
   assert.equal(preferred.getAttribute('data-ag-cs-step-icon'), 'edit');
   assert.equal(outerHeader.getAttribute('data-ag-cs-step-icon'), 'file');
   assert.equal(nested.firstElementChild.getAttribute('data-ag-cs-step-icon'), 'terminal');
@@ -1038,6 +1044,7 @@ test('conversation stylesheet runs preserve cascade barriers, CSSOM edits, owner
     change(f);
     assert.equal(e.sheet.disabled, false);
     assert.equal(f.sheet.disabled, true);
+    f.removeAttribute(marker); // Host reconciled attributes before the controller disappeared.
     // Simulate an interrupted runtime: the standalone CDP sweep also validates sheet identity.
     vm.runInContext('(' + require('../src/ui-runtime.js').clearRuntimeDom.toString() + ')()', sandbox);
     assert.equal(f.sheet.disabled, false);

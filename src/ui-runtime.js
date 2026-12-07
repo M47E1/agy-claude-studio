@@ -105,12 +105,13 @@
     };
     // A marker can be cloned by the host. Only reset the exact CSSStyleSheet we changed.
     const duplicateSheetKey = Symbol.for('ag-cs.duplicate-style-sheet');
-    document.querySelectorAll('style[data-ag-cs-duplicate-style]').forEach(el => {
+    // React can also drop the marker without replacing its sheet.
+    document.querySelectorAll('style').forEach(el => {
       if (el[duplicateSheetKey]) {
         el[duplicateSheetKey].disabled = false;
         delete el[duplicateSheetKey];
       }
-      el.removeAttribute('data-ag-cs-duplicate-style');
+      if (el.hasAttribute('data-ag-cs-duplicate-style')) el.removeAttribute('data-ag-cs-duplicate-style');
     });
     document.querySelectorAll('[data-ag-cs-fork-tip-owned="1"]').forEach(el => {
       el.removeAttribute('title');

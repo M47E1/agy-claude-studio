@@ -727,6 +727,15 @@ test('a thought trigger never adopts adjacent reply lists as a step body or tran
   // Thought Markdown can have the same typography as final replies; the dedicated
   // scroll panel following its trigger, not the CSS classes alone, identifies it.
   thought.mdRoot.classList.add('select-text', 'md-divider-spacing');
+  const response = env.makeEl('div', { attrs: { 'data-testid': 'agent-response' } });
+  env.body.appendChild(response);
+  response.appendChild(thought.wrap); // A dedicated thought card can still live inside a message.
+  const directThought = buildThoughtBlock(env);
+  directThought.scrollWrap.appendChild(directThought.p);
+  directThought.mdRoot.remove();
+  directThought.scrollWrap.setAttribute('data-markdown-root', '1');
+  directThought.scrollWrap.classList.add('select-text', 'md-divider-spacing');
+  response.appendChild(directThought.wrap); // Typography can also be on the scroll node itself.
   const makeReply = (kind) => {
     const outer = env.makeEl('div', { className: kind === 'wrapped' ? 'flex' : '', attrs: { 'data-testid': 'agent-response' } });
     const trigger = env.makeEl('button', {
@@ -738,15 +747,15 @@ test('a thought trigger never adopts adjacent reply lists as a step body or tran
     const ol = env.makeEl('ol');
     ol.appendChild(env.makeEl('li', { text: 'This list belongs to the final reply.' }));
     md.appendChild(ol);
-    if (kind !== 'unmarked') md.setAttribute('data-testid', 'planner-response-text');
-    const candidate = kind === 'direct' ? md : env.makeEl('div', { className: kind === 'scrollable' ? 'overflow-y-auto' : '' });
+    if (!kind.startsWith('unmarked')) md.setAttribute('data-testid', 'planner-response-text');
+    const candidate = kind === 'direct' ? md : env.makeEl('div', { className: ['scrollable', 'unmarked-scroll'].includes(kind) ? 'overflow-y-auto' : '' });
     if (candidate !== md) candidate.appendChild(md);
     outer.append(trigger, candidate);
     const otherScrollPane = env.makeEl('div', { className: 'overflow-y-auto' });
     env.body.append(outer, otherScrollPane);
     return { candidate, md, trigger, outer, otherScrollPane };
   };
-  const replies = ['direct', 'wrapped', 'scrollable', 'unmarked'].map(makeReply);
+  const replies = ['direct', 'wrapped', 'scrollable', 'unmarked', 'unmarked-scroll'].map(makeReply);
   try {
     env.inject();
     for (const { candidate, md, trigger, outer, otherScrollPane } of replies) {
@@ -760,6 +769,8 @@ test('a thought trigger never adopts adjacent reply lists as a step body or tran
       assert.equal(md.classList.contains('ag-cs-thought-orig-hidden'), false);
     }
     assert.deepEqual(requests, []);
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
     assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
     assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
     thought.wrap.querySelector('.ag-cs-thought-tr-btn').click();
@@ -773,6 +784,28 @@ test('a thought trigger never adopts adjacent reply lists as a step body or tran
     assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), null);
   } finally {
     env.remove();
+  }
+});
+
+test('recycling a translated thought restores its original Markdown and drops obsolete controls', async () => {
+  for (const change of ['reply', 'lost-trigger', 'changed-trigger']) {
+    const env = createThoughtBridgeEnv({ language: 'en' });
+    const { mdRoot, triggerBtn } = buildThoughtBlock(env);
+    try {
+      env.inject();
+      env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+      env.reply(0, { ok: true, translatedText: 'Old translation' });
+      await flushMicrotasks();
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), true);
+      if (change === 'reply') mdRoot.setAttribute('data-testid', 'planner-response-text');
+      if (change === 'lost-trigger') triggerBtn.remove();
+      if (change === 'changed-trigger') triggerBtn.setAttribute('data-testid', 'other-action');
+      env.triggerSync(); env.advanceMs(50);
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false, change);
+      assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null, change);
+      if (change !== 'reply') assert.equal(env.doc.querySelector('.ag-cs-thought-tr-bar'), null, change);
+      assert.equal(env.requests.length, 1);
+    } finally { env.remove(); }
   }
 });
 
