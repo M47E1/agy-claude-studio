@@ -1331,10 +1331,7 @@
         reason: ed ? '' : 'conversation_not_found',
       };
     }
-    const primaryCard =
-      cards.find((c) => !c.closest?.('[data-testid="subagent-tab-conversation"]')) ||
-      cards[0] ||
-      null;
+    const primaryCard = runtime.pickPrimaryComposer(cards, runtime.findHomeRoot());
     const ed =
       primaryCard?.querySelector?.('[contenteditable="true"]') ||
       document.querySelector('[data-testid="agent-input-box"] [contenteditable="true"]') ||
@@ -1515,6 +1512,7 @@
       );
       if (views.length === 0) return null;
       const isHiddenView = (v) => {
+        if (runtime.isHostViewHidden(v)) return true;
         if (v.getAttribute?.('data-visible') === 'false') return true;
         if (v.getAttribute?.('aria-hidden') === 'true') return true;
         if (v.hidden === true) return true;
@@ -1582,6 +1580,8 @@
   // null: host is between views. '' is reserved for a confirmed new conversation.
   function foregroundConversationId(store) {
     const view = findVisibleConversationView(true);
+    // A positive Home surface supersedes a lagging /c/:id route or Redux selection.
+    if (!view && runtime.findHomeRoot()) return '';
     const box = view?.querySelector?.('[data-testid="agent-input-box"]');
     const viewId = normalizeCascadeId(view?.getAttribute?.('data-cascade-id')) ||
       (box ? resolveCascadeId(box, { viewScopedOnly: true }) : '');
@@ -1647,6 +1647,7 @@
   function resolveActiveConversationIdForHost(preferredId, store) {
     const cleanPref = normalizeCascadeId(preferredId);
     if (cleanPref) return cleanPref;
+    if (runtime.findHomeRoot() && !findVisibleConversationView()) return '';
     try {
       const activeFromStore = store?.getState?.()?.conversation?.convoState?.cascadeId;
       if (typeof activeFromStore === 'string' && activeFromStore.trim()) {

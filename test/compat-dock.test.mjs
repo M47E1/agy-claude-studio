@@ -831,7 +831,7 @@ test('disabling composerRestyle keeps HUD stats active and places periodic/orche
   }
 });
 
-test('Dock reacts to real MutationObserver attribute changes, guards narrow windows before clicking host, debounces pending host commits, and avoids steady-state rAF loops', async () => {
+function createDockObserverFixture() {
   const timers = new Set();
   const docListeners = new Map();
   let observerCb = null;
@@ -910,11 +910,13 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
         for (const fn of [...(listeners.get('click') || [])]) fn({ target: this });
       },
       getBoundingClientRect() { return this._rect; },
+      matches(sel) { return matchesSelector(this, sel); },
       closest(sel) {
         const sels = sel.split(',').map((s) => s.trim());
         let cur = this;
         while (cur) {
           for (const s of sels) {
+            if (cur.matches(s)) return cur;
             if (s === '[data-testid="aux-pane-split"]' && cur.getAttribute('data-testid') === 'aux-pane-split') return cur;
             if (s === '[data-aux-pane-open]' && cur.hasAttribute('data-aux-pane-open')) return cur;
             if (s === '[data-side-panel-strip]' && cur.hasAttribute('data-side-panel-strip')) return cur;
@@ -943,7 +945,7 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
               if (p === '.ag-cs-pinned-dock') return c.classList.contains('ag-cs-pinned-dock');
               if (p === '.ag-cs-dock-body') return c.classList.contains('ag-cs-dock-body');
               if (p === 'button') return c.tagName === 'BUTTON';
-              return false;
+              return c.matches(p);
             });
             if (ok) out.push(c);
             walk(c);
@@ -1001,6 +1003,7 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
   const sandbox = {
     document: doc,
     location: { href: 'https://127.0.0.1:2015/c/44444444-4444-4444-8444-444444444444', protocol: 'https:', hostname: '127.0.0.1', pathname: '/c/44444444-4444-4444-8444-444444444444' },
+    URL,
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     matchMedia: () => ({ matches: false }),
     MutationObserver: class {
@@ -1027,16 +1030,22 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
 
+  return { sandbox, makeEl, timers, body, convo, split, auxPane, strip, browserBtn, newTabBtn, toggleAuxBtn,
+    overlay, studioSlot, mutate: (records) => observerCb(records), rafCount: () => rafCalls };
+}
+
+test('Dock reacts to real MutationObserver attribute changes, guards narrow windows before clicking host, debounces pending host commits, and avoids steady-state rAF loops', async () => {
+  const { sandbox, timers, body, split, auxPane, strip, browserBtn, newTabBtn, toggleAuxBtn, mutate: observerCb, rafCount } = createDockObserverFixture();
   try {
     vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio' }), sandbox);
     assert.ok(split.querySelector('.ag-cs-pinned-dock'), 'Dock mounted initially');
     await new Promise((r) => setTimeout(r, 270));
 
     // P2-1: Steady-state refreshConfig must NOT start a new 240ms rAF tracking loop (at most 1 rAF for scheduleSync itself)
-    const rafBeforeSteady = rafCalls;
+    const rafBeforeSteady = rafCount();
     sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', pinnedToolbarPlugins: [] });
     await new Promise((r) => setTimeout(r, 80));
-    assert.ok(rafCalls - rafBeforeSteady <= 1, `Steady-state sync must not run 240ms rAF loop (got ${rafCalls - rafBeforeSteady} rAFs)`);
+    assert.ok(rafCount() - rafBeforeSteady <= 1, `Steady-state sync must not run 240ms rAF loop (got ${rafCount() - rafBeforeSteady} rAFs)`);
 
     // P1-5: Pure attribute mutation on data-active-tab-id / data-aux-pane-open wakes Dock sync via MutationObserver
     strip.setAttribute('data-active-tab-id', 'sidecar__agy-claude-studio/studio__/');
@@ -1055,12 +1064,12 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
     assert.equal(split.hasAttribute('data-ag-cs-dock-solo'), false);
 
     // P2: Mixed MutationObserver batch (Dock attr + childList) schedules only one sync (no duplicate scheduleDockSync + scheduleSync)
-    const rafBeforeMixed = rafCalls;
+    const rafBeforeMixed = rafCount();
     observerCb([
       { type: 'attributes', target: strip, attributeName: 'data-active-tab-id' },
       { type: 'childList', target: body, addedNodes: [], removedNodes: [] },
     ]);
-    assert.equal(rafCalls - rafBeforeMixed, 1, 'Mixed MutationObserver batch must schedule only 1 rAF (full sync covers Dock)');
+    assert.equal(rafCount() - rafBeforeMixed, 1, 'Mixed MutationObserver batch must schedule only 1 rAF (full sync covers Dock)');
     await new Promise((r) => setTimeout(r, 25));
 
     // P1-4 (narrow window): Width below 900px in 3-column mode must tear down Dock WITHOUT clicking host buttons
@@ -1096,6 +1105,128 @@ test('Dock reacts to real MutationObserver attribute changes, guards narrow wind
     sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', pinnedToolbarPlugins: [] });
     assert.ok(split.querySelector('.ag-cs-pinned-dock'), 'Dock remains mounted in solo mode after host commits close_aux');
 
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test('Home dock waits for a validated slot, unbinds stale routes, and rebinds after chat without moving a React slot', async () => {
+  const { sandbox, makeEl, timers, body, convo, split, overlay, studioSlot, strip, mutate } = createDockObserverFixture();
+  const cid = '44444444-4444-4444-8444-444444444444';
+  // No conversation-view or legacy Home class on cold start. Keep /c/:id stale throughout.
+  convo.removeAttribute('data-testid');
+  const main = split.firstElementChild;
+  main.className = 'agy-sheet';
+  const greeting = main.appendChild(makeEl('div', { attrs: { 'data-testid': 'home-greeting' } }));
+  const frame = studioSlot.firstElementChild;
+  const posts = [];
+  frame.contentWindow = { postMessage(msg) { posts.push(msg); } };
+  studioSlot.setAttribute('data-sidecar-id', 'agy-claude-studio/studio');
+  studioSlot.style.setProperty('opacity', '0.8');
+  frame.removeAttribute('src');
+  const tab = strip.querySelector('button[data-tab-id="sidecar__agy-claude-studio/studio__/"]');
+  const observed = new Set();
+  sandbox.ResizeObserver = class {
+    observe(el) { observed.add(el); }
+    unobserve(el) { observed.delete(el); }
+    disconnect() { observed.clear(); }
+  };
+  const cfg = { ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', homeLayout: 'off', mascot: false };
+
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression(cfg), sandbox);
+    const api = sandbox.window.__agClaudeStudio;
+    assert.equal(split.querySelector('.ag-cs-pinned-dock'), null, 'No placeholder over an unready slot');
+    assert.equal(tab.clicks, 1, 'Request the native Studio tab once on a positive, wide Home shell');
+    api.refreshConfig({});
+    assert.equal(tab.clicks, 1, 'Do not steal focus while React is mounting the slot');
+
+    frame.setAttribute('src', 'http://127.0.0.1:4555/'); // Exact sidecar-id identifies a slugless loopback URL.
+    mutate([{ type: 'attributes', target: frame, attributeName: 'src' }]);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1', 'Late iframe src alone wakes dock selection');
+    assert.ok(posts.some(msg => msg.unbound && msg.conversationId === ''), 'Never backfill the stale URL on Home');
+
+    greeting.remove();
+    main.setAttribute('data-testid', 'conversation-view');
+    main.setAttribute('data-cascade-id', cid);
+    frame.setAttribute('src', `plugin://agy-claude-studio--studio-4555/?conversationId=${cid}`);
+    api.refreshConfig({});
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1');
+    assert.equal(posts.filter(msg => msg.type === 'ag-cs:active-conversation').at(-1).conversationId, cid);
+
+    main.removeAttribute('data-testid');
+    main.removeAttribute('data-cascade-id');
+    main.className = 'agy-home';
+    api.refreshConfig({});
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1', 'Keep the previously owned frame on return');
+    assert.equal(posts.filter(msg => msg.type === 'ag-cs:active-conversation').at(-1).unbound, true);
+    assert.equal(studioSlot.parentElement, overlay);
+    assert.equal(frame.parentElement, studioSlot);
+    assert.deepEqual(studioSlot.style._props, { opacity: '0.8' });
+
+    api.setPinnedDockCollapsed(true);
+    assert.equal(studioSlot.getAttribute('data-ag-cs-dock-hidden'), '1');
+    api.setPinnedDockCollapsed(false);
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1');
+
+    assert.ok(observed.has(overlay));
+    const overlay2 = body.appendChild(makeEl('div'));
+    // Host replaces the overlay (same persistent split). Move the slot only in the host fixture.
+    studioSlot.remove();
+    overlay2.appendChild(studioSlot);
+    api.refreshConfig({});
+    assert.equal(observed.has(overlay), false);
+    assert.ok(observed.has(overlay2));
+    assert.equal(overlay.style.getPropertyValue('--ag-cs-dock-slot-width'), '');
+    assert.notEqual(overlay2.style.getPropertyValue('--ag-cs-dock-slot-width'), '');
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
+    assert.equal(studioSlot.hasAttribute('data-ag-cs-docked-slot'), false);
+    assert.equal(overlay2.style.getPropertyValue('--ag-cs-dock-slot-width'), '');
+    assert.equal(observed.has(overlay2), false);
+    assert.equal(split.querySelector('.ag-cs-pinned-dock'), null);
+    assert.deepEqual(studioSlot.style._props, { opacity: '0.8' });
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test('Home never guesses a cached, conflicting, foreign or ambiguous Studio slot', () => {
+  const { sandbox, makeEl, timers, convo, split, overlay, studioSlot, strip } = createDockObserverFixture();
+  convo.removeAttribute('data-testid');
+  split.firstElementChild.className = 'agy-home';
+  strip.querySelector('button[data-tab-id="sidecar__agy-claude-studio/studio__/"]').remove();
+  const frame = studioSlot.firstElementChild;
+  const src = 'plugin://agy-claude-studio--studio/?conversationId=';
+  frame.setAttribute('src', src + 'stale-a');
+  studioSlot.setAttribute('data-visible', 'false');
+  const slot2 = overlay.appendChild(makeEl('div', { attrs: { 'data-testid': 'sidecar-iframe-slot', 'data-visible': 'false' } }));
+  slot2.appendChild(makeEl('iframe', { attrs: { src: src + 'stale-b' } }));
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', homeLayout: 'off' }), sandbox);
+    const sync = () => sandbox.window.__agClaudeStudio.refreshConfig({});
+    const dock = () => split.querySelector('.ag-cs-pinned-dock');
+    assert.equal(dock(), null, 'No last-cached-candidate fallback, even with a stale route');
+    studioSlot.setAttribute('data-visible', 'true');
+    slot2.setAttribute('data-visible', 'true');
+    sync();
+    assert.equal(dock(), null, 'Two host-visible slots are not an ownership signal');
+    slot2.setAttribute('data-visible', 'false');
+    studioSlot.setAttribute('data-sidecar-id', 'other/plugin');
+    sync();
+    assert.equal(dock(), null, 'A Studio-looking URL cannot override an explicit foreign ID');
+    studioSlot.setAttribute('data-sidecar-id', 'agy-claude-studio/studio');
+    studioSlot.setAttribute('data-sidecar-url', src + 'different');
+    sync();
+    assert.equal(dock(), null, 'Conflicting slot/iframe conversation IDs are not safe to reuse');
+    studioSlot.setAttribute('data-sidecar-url', src + 'stale-a');
+    sync();
+    assert.equal(studioSlot.getAttribute('data-ag-cs-docked-slot'), '1', 'An unambiguous host-visible Studio slot can be unbound');
+    assert.equal(slot2.hasAttribute('data-ag-cs-docked-slot'), false);
+    sandbox.window.__agClaudeStudio.refreshConfig({ pinRightPane: 'off' });
+    assert.equal(dock(), null);
+    assert.equal(studioSlot.hasAttribute('data-ag-cs-docked-slot'), false);
     vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
   } finally {
     for (const id of timers) clearTimeout(id);
