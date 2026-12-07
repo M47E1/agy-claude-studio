@@ -68,26 +68,79 @@
       !ev.shiftKey && !ev.metaKey && (ev.button == null || ev.button === 0);
   }
 
+  function isRowSelected(row) {
+    return row.getAttribute('data-selected') === 'true' ||
+      row.getAttribute('aria-current') === 'page' ||
+      row.getAttribute('aria-selected') === 'true';
+  }
+
+  function parseTranslateY(el) {
+    const raw = el?.style?.transform || el?.getAttribute?.('style') || '';
+    const m = /translateY\(\s*(-?\d+(?:\.\d+)?)px\s*\)/i.exec(raw);
+    return m ? Number(m[1]) : null;
+  }
+
   function syncFolders(left) {
-    const next = new Map(), empties = new Map();
+    const next = new Map(), empties = new Map(), matchedHeaders = new Set();
     const { sidebarPolish, sidebarEmptyCollapse } = runtime.cfg;
     if (left && (sidebarPolish || sidebarEmptyCollapse)) {
       for (const header of left.querySelectorAll(HEADER)) {
         const folder = folderFor(header, left);
-        if (sidebarPolish && folder?.rows) {
+        if (!folder) continue;
+        matchedHeaders.add(header);
+        if (sidebarPolish && folder.rows) {
           for (const row of folder.rows) next.set(row, [GUIDE, '1']);
-          if (folder.rows.some(row => row.getAttribute('data-selected') === 'true' ||
-              row.getAttribute('aria-current') === 'page' || row.getAttribute('aria-selected') === 'true')) {
-            next.set(header, [ACTIVE, '1']);
-          }
+          if (folder.rows.some(isRowSelected)) next.set(header, [ACTIVE, '1']);
         }
-        if (sidebarEmptyCollapse && folder?.empty && openDisclosure(header)) {
+        if (sidebarEmptyCollapse && folder.empty && openDisclosure(header)) {
           const prev = emptyFolders.get(header);
           const name = header.textContent;
           const open = prev?.body === folder.empty && prev.name === name && prev.open;
           empties.set(header, { body: folder.empty, name, open: !!open });
           next.set(header, [EMPTY_HEADER, open ? 'expanded' : 'collapsed']);
           next.set(folder.empty, [PLACEHOLDER, open ? 'shown' : 'hidden']);
+        }
+      }
+      if (sidebarPolish) {
+        for (const container of left.querySelectorAll('[data-testid="conversation-list-sidebar"]')) {
+          for (const list of Array.from(container.children).filter(c => c.tagName === 'DIV')) {
+          const entries = Array.from(list.children).map((el, idx) => ({
+            el, idx, y: parseTranslateY(el),
+          }));
+          entries.sort((a, b) => {
+            if (a.y !== null && b.y !== null) return a.y - b.y || a.idx - b.idx;
+            if (a.y === null && b.y === null) return a.idx - b.idx;
+            return a.y === null ? (a.idx === 0 ? -1 : 1) : (b.idx === 0 ? 1 : -1);
+          });
+          let currentHeader = null, currentRows = [];
+          const flushProject = () => {
+            if (currentHeader && currentRows.length) {
+              for (const row of currentRows) next.set(row, [GUIDE, '1']);
+              if (currentRows.some(isRowSelected)) next.set(currentHeader, [ACTIVE, '1']);
+            }
+            currentHeader = null;
+            currentRows = [];
+          };
+          for (const { el: item } of entries) {
+            if (item.matches?.(SECTION) || item.querySelector?.(SECTION)) {
+              flushProject();
+              continue;
+            }
+            const hdr = item.matches?.(HEADER) ? item : item.querySelector?.(HEADER);
+            if (hdr) {
+              flushProject();
+              if (!matchedHeaders.has(hdr) && openDisclosure(hdr)) currentHeader = hdr;
+              continue;
+            }
+            const rowEl = item.matches?.(ROW) ? item : item.querySelector?.(ROW);
+            if (rowEl) {
+              if (currentHeader) currentRows.push(rowEl);
+              continue;
+            }
+            flushProject();
+          }
+          flushProject();
+          }
         }
       }
     }

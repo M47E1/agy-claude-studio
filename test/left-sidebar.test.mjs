@@ -264,3 +264,51 @@ test('registry is revalidated at click; stale, disabled, torn-down or superseded
   f.r.teardownLeftSidebar(); pending[1](Error('destroyed')); await turn();
   assert.deepEqual(f.opens, []);
 });
+
+test('TanStack Virtual flat list tags project rows and active header, excludes standalone section, and clears on sweep', () => {
+  const f = fixture();
+  const listWrap = f.el('div', f.left, f.tid('conversation-list-sidebar'));
+  const vList = f.el('div', listWrap);
+  // Deliberately out of visual Y order to verify translateY sorting + sticky header first
+  const standaloneRow = f.el('div', vList, {
+    ...f.tid('conversation-row-sidebar'),
+    style: 'position: absolute; transform: translateY(200px)',
+  }, 'Standalone Chat');
+  const convSec = f.el('div', vList, {
+    ...f.tid('section-header'),
+    style: 'position: absolute; transform: translateY(160px)',
+  });
+  f.el('h2', convSec, {}, 'Conversations');
+  const p2Wrap = f.el('div', vList, { style: 'position: absolute; transform: translateY(120px)' });
+  const p2Hdr = f.el('button', p2Wrap, { ...f.tid('project-header'), 'aria-expanded': 'false' }, 'Collapsed Proj');
+  const p1Row2 = f.el('div', vList, {
+    ...f.tid('conversation-row-sidebar'),
+    'data-selected': 'true',
+    style: 'position: absolute; transform: translateY(80px)',
+  }, 'Chat 2');
+  const p1Row1 = f.el('div', vList, {
+    ...f.tid('conversation-row-sidebar'),
+    style: 'position: absolute; transform: translateY(40px)',
+  }, 'Chat 1');
+  const p1Wrap = f.el('div', vList, { style: 'position: absolute; transform: translateY(20px)' });
+  const p1Hdr = f.el('button', p1Wrap, { ...f.tid('project-header'), 'aria-expanded': 'true' }, 'agy-claude-style');
+  const projSec = f.el('div', vList, {
+    ...f.tid('section-header'),
+    style: 'position: sticky; top: 0px',
+  });
+  f.el('h2', projSec, {}, 'Projects');
+  // Put sticky section header at index 0 to match real TanStack Virtual sticky header placement
+  vList.insertBefore(projSec, vList.firstChild);
+
+  f.sync();
+  assert.equal(p1Row1.getAttribute('data-ag-cs-tree-row'), '1');
+  assert.equal(p1Row2.getAttribute('data-ag-cs-tree-row'), '1');
+  assert.equal(p1Hdr.getAttribute('data-ag-cs-project-active'), '1');
+  assert.equal(p2Hdr.getAttribute('data-ag-cs-project-active'), null);
+  assert.equal(standaloneRow.getAttribute('data-ag-cs-tree-row'), null);
+
+  f.sweep();
+  assert.equal(p1Row1.getAttribute('data-ag-cs-tree-row'), null);
+  assert.equal(p1Row2.getAttribute('data-ag-cs-tree-row'), null);
+  assert.equal(p1Hdr.getAttribute('data-ag-cs-project-active'), null);
+});
