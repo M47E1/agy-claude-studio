@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -72,6 +73,58 @@ test('scripts-core parses args, CRUDs entries in scripts.json, and executes scri
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('CDP activity reads the title and time separately, never parsing shortcuts out of a user title', async () => {
+  const { getLiveTasksCdpFallback } = await import('../sidecars/studio/server/cdp-bridge.mjs');
+  const row = (title) => ({
+    textContent: (title || '') + 'Ctrl+11分钟', // textContent inserts no delimiter between adjacent spans.
+    querySelector: (selector) => selector === 'span.truncate' && title ? { textContent: title }
+      : selector === 'time' ? { textContent: '1分钟' } : null,
+  });
+  const literalTitle = 'Document <kbd>Ctrl+1</kbd> in 11分钟';
+  const document = {
+    querySelector: () => null,
+    querySelectorAll: () => [row('build'), row(literalTitle), row(null)],
+  };
+  const snap = await getLiveTasksCdpFallback({
+    readActivePorts: () => [1],
+    listPages: () => [{ webSocketDebuggerUrl: 'fixture' }],
+    isAntigravityPageTarget: () => true,
+    CdpSession: { connect: () => ({ evaluate: (expr) => vm.runInNewContext(expr, { document }), close() {} }) },
+  });
+  assert.equal(snap.available, true);
+  assert.equal(snap.recent[0].title, 'build');
+  assert.equal(snap.recent[0].timeLabel, '1分钟');
+  assert.equal(snap.recent[1].title, literalTitle);
+  assert.equal(snap.recent[2].title, 'Conversation', 'unrecognized host markup must not leak row chrome');
+});
+
+test('activity renders a literal title and its time as separate, copyable text', () => {
+  function element() {
+    return {
+      parts: [],
+      append(...nodes) { this.parts.push(...nodes); },
+      appendChild(node) { this.parts.push(node); },
+      set textContent(text) { this.parts = [text]; },
+      get textContent() { return this.parts.map(p => typeof p === 'string' ? p : p.textContent).join(''); },
+    };
+  }
+  const list = element();
+  const ui = fs.readFileSync(new URL('../sidecars/studio/ui/scripts/live-tasks.js', import.meta.url), 'utf8');
+  const title = '<b>Ctrl+1</b> ' + 'very long title '.repeat(12).trim();
+  const document = { createElement: element, getElementById: (id) => id === 'live-tasks-list' ? list : null };
+  vm.runInNewContext(ui + '\nliveTasksState = data; renderLiveTasksCard();', {
+    document, createChatLoader() {}, currentConfig: { language: 'zh-CN' },
+    activeConversationId: '', isConversationUnbound: false, data: { available: true, recent: [{ title, timeLabel: '1分钟' }] },
+  });
+  const top = list.parts[0].parts[0];
+  const label = top.parts[0].parts[1];
+  assert.equal(label.className, 'cd-live-title');
+  assert.equal(label.textContent, title);
+  assert.equal(label.title, title, 'the full title stays accessible behind CSS ellipsis');
+  assert.equal(top.parts.at(-1).parts[0].className, 'cd-live-elapsed');
+  assert.equal(top.textContent, title + ' 1分钟');
 });
 
 test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectorySteps for step activity details', async () => {
@@ -160,6 +213,7 @@ test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectoryS
   assert.equal(res.source, 'conversation_service');
   assert.equal(res.running.length, 1);
   assert.equal(res.running[0].title, 'Refactor Studio Sidecar');
+  assert.equal(res.sideQuestionConvoId, '', 'global activity does not identify the viewed conversation');
   assert.equal(res.running[0].subagentCount, 2);
   assert.equal(res.running[0].activeSubagentCount, 1);
   assert.equal(res.running[0].stepCount, 250);

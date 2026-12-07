@@ -152,6 +152,11 @@ test('openStudioPane switches existing tab or opens via host sidecar link bridge
     sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', pinnedToolbarPlugins: [] });
     assert.equal(sidecarCalls.length, 2, 'Auto-opens Claude Studio once when switching to a new conversation');
 
+    // A cached bridge belonging to another conversation is not a safe fallback.
+    root.__reactContainer$test.current.child.memoizedProps.value.cascadeId = '33333333-3333-4333-8333-333333333333';
+    assert.equal(sandbox.window.__agClaudeStudio.openStudioPane().ok, false);
+    assert.equal(sidecarCalls.length, 2);
+
     // 2b. Legacy usage-monitor target is no longer supported
     const umRes = sandbox.window.__agClaudeStudio.openRightSidecarPane('usage-monitor');
     assert.equal(umRes.ok, false);
@@ -1337,23 +1342,57 @@ test('Sticky dock selects active conversation Studio iframe, syncs active conver
   sandbox.globalThis = sandbox;
 
   try {
-    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', mascot: false }), sandbox);
+    const config = { ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', mascot: false };
+    vm.runInNewContext(cdp.buildInjectExpression(config), sandbox);
     await new Promise((r) => setTimeout(r, 40));
 
     // 1. Sticky dock must pin convo2's slot (not cached convo1's slot)
     assert.equal(slot2.getAttribute('data-ag-cs-docked-slot'), '1', 'Active conversation2 Studio slot must be docked');
     assert.equal(slot1.getAttribute('data-ag-cs-docked-slot'), null, 'Cached conversation1 Studio slot must NOT be docked');
 
-    // 2. Switching to convo3 (which has no dedicated iframe yet) notifies fallback iframe via postMessage
+    // An unrelated cached frame may be marked visible first during a host commit.
+    // Switching to convo3 (no exact frame yet) should keep the already docked iframe.
+    slot1.setAttribute('data-visible', 'true');
+    const oldSrc = iframe2.src;
+    const dock = split.children.find(el => el.classList.contains('ag-cs-pinned-dock'));
+    assert.ok(dock);
     cv.setAttribute('data-cascade-id', cid3);
     sandbox.location.pathname = `/c/${cid3}`;
-    sandbox.window.__agClaudeStudio.syncNow?.();
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
     await new Promise((r) => setTimeout(r, 40));
-    const allPosted = [...postedMsgs.iframe1, ...postedMsgs.iframe2];
+    assert.equal(slot2.getAttribute('data-ag-cs-docked-slot'), '1');
+    assert.equal(slot1.getAttribute('data-ag-cs-docked-slot'), null);
+    assert.equal(iframe2.src, oldSrc);
+    assert.equal(iframe2.parentElement, slot2);
+    assert.equal(slot2.parentElement, overlay);
     assert.ok(
-      allPosted.some((m) => m?.type === 'ag-cs:active-conversation' && m.conversationId === cid3),
+      postedMsgs.iframe2.some((m) => m?.type === 'ag-cs:active-conversation' && m.conversationId === cid3),
       'Fallback docked iframe must be notified of active conversation change via postMessage'
     );
+
+    // A gap between host-owned iframe removal and insertion must not tear down
+    // the plugin's own shell, open the native pane or try to resurrect old slots.
+    let nativeOpens = 0;
+    cv.__reactFiber$studio = { memoizedProps: { value: {
+      cascadeId: cid2, resolveSidecarLink: () => ({}), onSidecarLinkClick: () => { nativeOpens++; },
+    } } };
+    slot1.remove();
+    slot2.remove();
+    cv.setAttribute('data-cascade-id', cid2);
+    sandbox.location.pathname = `/c/${cid2}`;
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
+    assert.equal(dock.parentElement, split);
+    assert.equal(nativeOpens, 0);
+    const newSlot = makeEl('div', { 'data-testid': 'sidecar-iframe-slot', 'data-sidecar-id': 'agy-claude-studio/studio' });
+    const replacement = makeEl('iframe', { src: oldSrc });
+    replacement.contentWindow = { postMessage() {} };
+    newSlot.appendChild(replacement);
+    overlay.appendChild(newSlot);
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
+    assert.equal(dock.parentElement, split);
+    assert.equal(newSlot.getAttribute('data-ag-cs-docked-slot'), '1');
+    assert.equal(nativeOpens, 0);
+    assert.equal(slot2.parentElement, null);
 
     // 3. Replacing an existing /compact slash token with /btw clears Lexical cleanly and writes /btw
     cv.setAttribute('data-cascade-id', cid2);
@@ -1617,7 +1656,8 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
   sandbox.globalThis = sandbox;
 
   try {
-    const res = vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', mascot: false }), sandbox);
+    const config = { ...cdp.DEFAULT_CONFIG, pinRightPane: 'studio', mascot: false };
+    const res = vm.runInNewContext(cdp.buildInjectExpression(config), sandbox);
     assert.equal(res.status, 'ok');
     await new Promise((r) => setTimeout(r, 40));
 
@@ -1650,7 +1690,7 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
       conversation: { convoState: { cascadeId: '' } },
       sidePanelV2: { conversationPanes: {} },
     });
-    sandbox.window.__agClaudeStudio.syncNow?.();
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
     await new Promise((r) => setTimeout(r, 40));
     assert.ok(
       postedMsgs.some((m) => m.msg?.type === 'ag-cs:active-conversation' && m.msg.conversationId === '' && m.msg.unbound === true),
@@ -1880,7 +1920,7 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
     cvActive.setAttribute('data-visible', 'true');
     postedMsgs.length = 0;
     sandbox.location.pathname = `/c/${cid2}`;
-    sandbox.window.__agClaudeStudio.syncNow?.();
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(
       postedMsgs.some((m) => m.msg?.conversationId === cid1),
@@ -1888,22 +1928,31 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
       'Dual-visible views must not blindly pick first DOM node cid1 when route/store is cid2'
     );
 
-    // 11. Single visible view clears data-cascade-id (even WITHOUT an input box mounted yet!) while stale route/store still holds cid2 and hidden view holds cid1 -> sends unbound: true
+    // 11. Mid-commit: neither the new ID nor its input box exists; old route/store and hidden view are not evidence of a new chat.
     cvHidden.setAttribute('data-visible', 'false');
     cvActive.removeAttribute('data-cascade-id');
     box.remove();
     postedMsgs.length = 0;
-    sandbox.window.__agClaudeStudio.syncNow?.();
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(
       postedMsgs.some((m) => m.msg?.conversationId === cid1 || m.msg?.conversationId === cid2),
       false,
       'Empty active visible view without input box must never leak hidden cid1 or stale cid2'
     );
-    assert.ok(
-      postedMsgs.some((m) => m.msg?.type === 'ag-cs:active-conversation' && m.msg.conversationId === '' && m.msg.unbound === true),
-      'Empty active visible view without input box must send unbound: true even when stale route/store still has cid2'
-    );
+    assert.equal(postedMsgs.some((m) => m.msg?.type === 'ag-cs:active-conversation'), false,
+      'Do not clear the current frame on a transiently missing composer');
+    assert.equal(sandbox.window.__agClaudeStudio.getSideQuestionsState('').reason, 'foreground_unresolved');
+    // A running background layout entry or unmarked multi-view is not active evidence.
+    sandbox.location.pathname = '/';
+    rootEl.__reactContainer$test.memoizedProps.value.store.getState = () => ({
+      multiConvoLayout: { rootNode: { children: [{ cascadeId: foreignCid }] } },
+    });
+    cvActive.setAttribute('data-visible', 'false');
+    postedMsgs.length = 0;
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
+    assert.equal(sandbox.window.__agClaudeStudio.getSideQuestionsState('').reason, 'foreground_unresolved');
+    assert.equal(postedMsgs.some(m => m.msg?.type === 'ag-cs:active-conversation'), false);
     cvActive.appendChild(box);
     vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
     assert.equal(iframeLoadHandlers.size, 0, 'Teardown removes the host focus and conversation load listeners');

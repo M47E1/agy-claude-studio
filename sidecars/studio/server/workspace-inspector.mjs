@@ -238,12 +238,14 @@ function extractContextBreakdownFromGm(gmList) {
     const val = entry?.chatModel || entry?.metadata?.value || entry;
     if (!val || typeof val !== 'object') continue;
     const cw = val.chatStartMetadata?.contextWindowMetadata;
-    if (cw && (Number(cw.maxContextTokens || 0) > 0 || Number(cw.estimatedTokensUsed || 0) > 0 || cw.tokenBreakdown?.groups?.length)) {
+    const measuredUsage = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens'].some(k => Number(val.usage?.[k]) > 0);
+    // Model capacity, without a usage measurement, is only an in-flight shell.
+    if (cw && (cw.estimatedTokensUsed != null || cw.tokenBreakdown?.groups?.length || measuredUsage)) {
       latestCw = cw;
       latestVal = val;
       break;
     }
-    if (!latestVal && val.usage) {
+    if (!latestVal && measuredUsage) {
       latestVal = val;
     }
   }
@@ -277,6 +279,8 @@ function extractContextBreakdownFromGm(gmList) {
   // Align total used tokens with usage-core.js billed context metric:
   // max(pre-request estimatedTokensUsed, actual prompt + responseOutputTokens)
   const usedTokens = Math.max(estimatedUsed, groupSum, usageAfterCall);
+
+  if (!usedTokens && !(latestCw?.estimatedTokensUsed != null && Number(latestCw.maxContextTokens) > 0)) return null;
 
   if (usedTokens > 0) {
     if (buckets.size === 0) {
@@ -326,12 +330,10 @@ async function getConversationInspectorApi({
   allowCdpActiveLookup = fetchFn === fetch,
 } = {}) {
   env = snapshotHostEnv(env);
-  let targetId = String(conversationId || '').trim();
-  let summary = null;
-  let lsAvailable = false;
+  const requestedId = String(conversationId || '').trim();
 
   const hostActivePromise =
-    !targetId && allowCdpActiveLookup
+    !requestedId && allowCdpActiveLookup
       ? queryHostSideQuestions('').catch(() => null)
       : Promise.resolve(null);
 
@@ -340,40 +342,19 @@ async function getConversationInspectorApi({
     hostActivePromise,
   ]);
   const summaries =
-    sumRes.ok && sumRes.data?.trajectorySummaries && typeof sumRes.data.trajectorySummaries === 'object'
+    sumRes.ok && sumRes.data?.trajectorySummaries && typeof sumRes.data.trajectorySummaries === 'object' && !Array.isArray(sumRes.data.trajectorySummaries)
       ? sumRes.data.trajectorySummaries
       : null;
 
-  if (summaries) {
-    lsAvailable = true;
-    if (!targetId && hostActive?.conversationId && summaries[hostActive.conversationId]) {
-      targetId = hostActive.conversationId;
-      summary = summaries[targetId];
-    } else if (targetId && summaries[targetId]) {
-      summary = summaries[targetId];
-    } else if (!targetId) {
-      // Pick active running conversation first, else most recently modified root conversation
-      const entries = Object.entries(summaries).filter(([, s]) => !s?.trajectoryMetadata?.parentConversationId);
-      const running = entries.filter(([, s]) => String(s?.status || '').includes('RUNNING'));
-      const pool = running.length > 0 ? running : entries;
-      pool.sort((a, b) => {
-        const ta = Date.parse(a[1]?.lastModifiedTime || a[1]?.createdTime || 0) || 0;
-        const tb = Date.parse(b[1]?.lastModifiedTime || b[1]?.createdTime || 0) || 0;
-        return tb - ta;
-      });
-      if (pool.length > 0) {
-        targetId = pool[0][0];
-        summary = pool[0][1];
-      }
-    }
-  }
+  // The viewed conversation need not be running, recent or even present in
+  // this index revision. Never elect another conversation from its activity.
+  const targetId = requestedId || (hostActive?.ok && hostActive.conversationId) || '';
+  const summary = targetId ? summaries?.[targetId] : null;
+  const lsAvailable = Boolean(summaries);
 
   // Environment
-  const ws = Array.isArray(summary?.workspaces) && summary.workspaces[0]
-    ? summary.workspaces[0]
-    : Array.isArray(summary?.trajectoryMetadata?.workspaces) && summary.trajectoryMetadata.workspaces[0]
-    ? summary.trajectoryMetadata.workspaces[0]
-    : null;
+  const workspaces = Array.isArray(summary?.workspaces) ? summary.workspaces : summary?.trajectoryMetadata?.workspaces;
+  const ws = Array.isArray(workspaces) ? workspaces[0] : null;
   const fullPath = decodeFileUriToPath(ws?.workspaceFolderAbsoluteUri || '');
   const workspaceName = fullPath ? basename(fullPath) : '';
   const parentPath = fullPath ? dirname(fullPath) : '';
@@ -398,6 +379,7 @@ async function getConversationInspectorApi({
 
   // Cache the derived breakdown and cursor, not the generator metadata payload.
   let context = null;
+  let contextEmpty = false;
   if (lsAvailable && targetId) {
     const req = { cascadeId: targetId };
     const stepCount = Number(summary?.stepCount || 0);
@@ -409,7 +391,7 @@ async function getConversationInspectorApi({
       const readGm = async () => {
         const body = offset ? { ...req, generatorMetadataOffset: offset } : req;
         const res = await callLanguageServer('GetCascadeTrajectoryGeneratorMetadata', body, { env, fetchFn, timeoutMs: 4000 });
-        return res.ok && Array.isArray(res.data?.generatorMetadata) ? res.data.generatorMetadata : [];
+        return res.ok && Array.isArray(res.data?.generatorMetadata) ? res.data.generatorMetadata : null;
       };
       let gm = await readGm();
       let breakdown = extractContextBreakdownFromGm(gm);
@@ -419,9 +401,16 @@ async function getConversationInspectorApi({
         gm = await readGm();
         breakdown = extractContextBreakdownFromGm(gm);
       }
-      return { context: breakdown, gmCount: offset + gm.length, stepCount };
+      // A timeout and a partial active-generation tail are not evidence that
+      // an already-rendered breakdown disappeared. Only a confirmed empty
+      // history AND an explicitly zero-step, non-running summary can clear it.
+      const status = summary?.status;
+      const empty = gm?.length === 0 && summary?.stepCount != null && stepCount === 0 &&
+        (Number(status) === 1 || /(?:^|_)IDLE$/i.test(String(status)));
+      return { context: breakdown, empty, gmCount: offset + (gm?.length || 0), stepCount };
     });
     context = result.context;
+    contextEmpty = result.empty;
   }
 
   const { connectors, mcpTools } = scanMcpAndConnectors(appDataDir, configDir);
@@ -432,6 +421,9 @@ async function getConversationInspectorApi({
     ok: true,
     available: lsAvailable || connectors.length > 0 || outputs.length > 0,
     conversationId: targetId,
+    unbound: !targetId && hostActive?.unbound === true,
+    workspaceKnown: Array.isArray(workspaces),
+    contextEmpty,
     title: String(summary?.annotations?.title || summary?.summary || '').trim(),
     stepCount: Number(summary?.stepCount || 0),
     environment,

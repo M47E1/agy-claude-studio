@@ -9,7 +9,9 @@
     }
 
     function setActiveTab(nextTab) {
-      activeTab = nextTab === 'tools' || nextTab === 'settings' ? nextTab : 'chat';
+      const tab = nextTab === 'tools' || nextTab === 'settings' ? nextTab : 'chat';
+      if (tab === activeTab) return; // The refresh button, not reselecting Chat, forces a read.
+      activeTab = tab;
       try {
         window.localStorage?.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
       } catch {}

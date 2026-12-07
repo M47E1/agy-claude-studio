@@ -58,11 +58,16 @@
     }
     .cd-live-right {
       display: inline-flex;
+      flex-wrap: wrap;
+      max-width: 100%;
       align-items: center;
       gap: 6px;
       flex-shrink: 0;
     }
     .cd-live-elapsed {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-size: 11px;
       color: var(--muted-fg);
       font-variant-numeric: tabular-nums;

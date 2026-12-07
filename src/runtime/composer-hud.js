@@ -1508,7 +1508,7 @@
     return null;
   }
 
-  function findVisibleConversationView() {
+  function findVisibleConversationView(foregroundOnly = false) {
     try {
       const views = Array.from(document.querySelectorAll('[data-testid="conversation-view"]')).filter(
         (v) => !v.closest?.('[data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"]')
@@ -1518,6 +1518,8 @@
         if (v.getAttribute?.('data-visible') === 'false') return true;
         if (v.getAttribute?.('aria-hidden') === 'true') return true;
         if (v.hidden === true) return true;
+        if (foregroundOnly && (v.closest?.('[hidden], [aria-hidden="true"], [data-visible="false"]') ||
+            (v.getClientRects && !v.getClientRects().length))) return true;
         if (v.style?.display === 'none' || v.style?.visibility === 'hidden') return true;
         if (typeof getComputedStyle === 'function') {
           try {
@@ -1540,7 +1542,7 @@
         const m = String(location?.pathname || '').match(/\/c\/([0-9a-f-]{8,})/i);
         if (m && m[1]) authCid = normalizeCascadeId(m[1]) || m[1];
       } catch {}
-      if (!authCid) {
+      if (!authCid && !foregroundOnly) {
         try {
           const storeCid = findHostReduxStore()?.getState?.()?.conversation?.convoState?.cascadeId;
           if (typeof storeCid === 'string' && storeCid.trim()) {
@@ -1552,12 +1554,18 @@
         const matchedByAuth = nonHidden.find((v) => {
           const vCid = normalizeCascadeId(v.getAttribute?.('data-cascade-id'));
           if (vCid && sameCascadeId(vCid, authCid)) return true;
-          const boxCid = resolveCascadeId(v.querySelector?.('[data-testid="agent-input-box"]'));
+          const boxCid = resolveCascadeId(v.querySelector?.('[data-testid="agent-input-box"]'), { viewScopedOnly: foregroundOnly });
           return Boolean(boxCid && sameCascadeId(boxCid, authCid));
         });
         if (matchedByAuth) return matchedByAuth;
       }
 
+      if (foregroundOnly) {
+        const active = nonHidden.filter((v) => v.getAttribute?.('data-active') === 'true');
+        if (active.length === 1) return active[0];
+        const visible = nonHidden.filter((v) => v.getAttribute?.('data-visible') === 'true');
+        return visible.length === 1 ? visible[0] : null;
+      }
       const explicitVisible = nonHidden.find((v) => v.getAttribute?.('data-visible') === 'true' || v.getAttribute?.('data-active') === 'true');
       if (explicitVisible) return explicitVisible;
       const withRect = nonHidden.find((v) => {
@@ -1569,6 +1577,26 @@
     } catch {
       return null;
     }
+  }
+
+  // null: host is between views. '' is reserved for a confirmed new conversation.
+  function foregroundConversationId(store) {
+    const view = findVisibleConversationView(true);
+    const box = view?.querySelector?.('[data-testid="agent-input-box"]');
+    const viewId = normalizeCascadeId(view?.getAttribute?.('data-cascade-id')) ||
+      (box ? resolveCascadeId(box, { viewScopedOnly: true }) : '');
+    if (viewId) return viewId;
+    const route = String(typeof location === 'undefined' ? '' : location.pathname || '');
+    const routeId = route.match(/\/c\/([0-9a-f-]{8,})(?:\/|$)/i)?.[1];
+    if (!view && routeId) return normalizeCascadeId(routeId);
+    const state = (store || findHostReduxStore())?.getState?.()?.conversation?.convoState;
+    if (view && box && !routeId && state?.cascadeId === '') return '';
+    // Older hosts expose only Redux. Do not let a cached/hidden view, layout
+    // slot, side question, or global composer choose a background conversation.
+    if (!view && !document.querySelector('[data-testid="conversation-view"]') && state?.type === 'active') {
+      return normalizeCascadeId(state.cascadeId) || null;
+    }
+    return null;
   }
 
   function layoutHasCascadeId(node, targetCid) {
@@ -1693,8 +1721,10 @@
         return { ok: false, reason: 'conversation_not_found', action: 'conversation_not_found', items: [] };
       }
     }
-    const cid = resolveActiveConversationIdForHost(rawPref, store);
-    if (!store || !cid) {
+    const cid = rawPref ? normalizeCascadeId(rawPref) : foregroundConversationId(store);
+    if (cid === null) return { ok: false, reason: 'foreground_unresolved', conversationId: '', items: [] };
+    if (cid === '') return { ok: true, unbound: true, conversationId: '', items: [] };
+    if (!store) {
       return { ok: true, conversationId: cid || '', items: [] };
     }
     const state = store.getState() || {};
@@ -2159,7 +2189,7 @@
     getQuotaManualCooldown, formatQuotaCooldownWait, syncPassiveQuotaCache,
     nativeRingTrigger, nativeTriggerExpanded, cancelNativeQuotaRefresh, refreshQuotaManually, resolveEffectiveRingMode, isQuotaRingMode, getRingTelemetryForCard,
     teardownCompactGuideHints, syncCompactGuideHint, fillBtwCommand, findHostReduxStore,
-    findVisibleConversationView, resolveActiveConversationIdForHost, getSideQuestionsState,
+    findVisibleConversationView, foregroundConversationId, resolveActiveConversationIdForHost, getSideQuestionsState,
     cancelSideQuestionRestore, openSideQuestion, fillCompactCommand,
     get cachedQuotaData() { return cachedQuotaData; },
     set cachedQuotaData(value) { cachedQuotaData = value; },

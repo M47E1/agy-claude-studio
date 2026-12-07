@@ -63,9 +63,11 @@ export function assembleStudioHtml(template, stylesText, scriptsText) {
   );
 }
 
-export function readStudioHtml() {
+export function readStudioHtml(palette) {
+  // This attribute is public HTML. Only interpolate a known palette, never the config object.
+  const initial = ['claude', 'claude-dark', 'obsidian', 'obsidian-dark'].includes(palette) ? palette : 'host';
   return assembleStudioHtml(
-    readPart(STUDIO_TEMPLATE_PATH),
+    readPart(STUDIO_TEMPLATE_PATH).replace('data-initial-palette="host"', `data-initial-palette="${initial}"`),
     STUDIO_STYLE_PARTS.map(readPart).join(''),
     STUDIO_SCRIPT_PARTS.map(readPart).join('')
   );

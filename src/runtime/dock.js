@@ -5,8 +5,7 @@
   const {
     getEffectivePalette, setTimeout, clearTimeout, requestAnimationFrame, cancelAnimationFrame,
     saveSetting, getLang, detectHostTheme, invalidateEffortCutCache, applyRootAttrs,
-    sameCascadeId, normalizeCascadeId, resolveCascadeId, findHostReduxStore,
-    findVisibleConversationView, resolveActiveConversationIdForHost,
+    sameCascadeId, normalizeCascadeId, foregroundConversationId,
   } = runtime;
 
   const RIGHT_PANE_TARGETS = {
@@ -35,7 +34,7 @@
   }
 
   function findSidecarLinkBridge() {
-    const activeCid = getActiveConversationIdFast();
+    const activeCid = foregroundConversationId();
     let fallback = null;
     try {
       const searchFiber = (start, limit) => {
@@ -51,8 +50,10 @@
             if (activeCid && bridgeCid === activeCid) {
               return v;
             }
-            if (!fallback) fallback = v;
-            if (!activeCid) return v;
+            // A bridge scoped to a different conversation would open that
+            // background pane. Only an unscoped bridge is a safe fallback.
+            if (!bridgeCid && !fallback) fallback = v;
+            if (!activeCid && !bridgeCid) return v;
           }
           if (f?.child) queue.push(f.child);
           if (f?.sibling) queue.push(f.sibling);
@@ -188,6 +189,7 @@
       lastPinnedPaneConvoKey = key;
       return;
     }
+    if (waitForStudioRemount()) return;
     const res = openRightSidecarPane(target, { forceSwitch: true });
     if (res.ok) {
       lastPinnedPaneTarget = target;
@@ -601,7 +603,32 @@
     }
   }
 
+  // React may remove the old iframe and insert its replacement in separate
+  // commits. Retain only our shell for that gap; never move or navigate a slot.
+  const SLOT_REMOUNT_GRACE_MS = 200;
+  let slotGapTimer = 0;
+  let slotGapExpired = false;
+
+  function finishSlotGap() {
+    if (slotGapTimer) clearTimeout(slotGapTimer);
+    slotGapTimer = 0;
+    slotGapExpired = false;
+  }
+
+  function waitForStudioRemount() {
+    if (!pinnedDock.slotEl || slotGapExpired) return false;
+    if (!slotGapTimer) {
+      slotGapTimer = setTimeout(() => {
+        slotGapTimer = 0;
+        slotGapExpired = true;
+        if (!runtime.destroyed) runtime.scheduleSync();
+      }, SLOT_REMOUNT_GRACE_MS);
+    }
+    return true;
+  }
+
   function teardownPinnedStudioDock() {
+    finishSlotGap();
     const shouldNotifyAux = Boolean(
       !runtime.destroyed &&
         pinnedDock.splitEl &&
@@ -661,25 +688,6 @@
       }
     }
     return '';
-  }
-
-  function getActiveConversationIdFast() {
-    try {
-      const cv = findVisibleConversationView();
-      if (cv) {
-        const attrId = normalizeCascadeId(cv.getAttribute?.('data-cascade-id'));
-        if (attrId) return attrId;
-        const box = cv.querySelector?.('[data-testid="agent-input-box"]');
-        const boxId = box ? resolveCascadeId(box, { viewScopedOnly: true }) : '';
-        if (boxId) return boxId;
-        return '';
-      }
-    } catch {}
-    try {
-      const m = String(location?.pathname || '').match(/\/c\/([0-9a-f-]{8,})/i);
-      if (m && m[1]) return normalizeCascadeId(m[1]) || m[1];
-    } catch {}
-    return resolveActiveConversationIdForHost('', findHostReduxStore());
   }
 
   function resolveStudioIframeTargetOrigin(iframe, slot) {
@@ -1109,14 +1117,15 @@
           if (runtime.destroyed || !iframe.isConnected || pinnedDock.iframeEl !== iframe) return;
           iframe._agCsPostedCid = '';
           iframe._agCsPostedState = '';
-          const liveCid = getActiveConversationIdFast();
-          syncDockedIframeConversation(iframe, liveCid || '');
+          const liveCid = foregroundConversationId();
+          syncDockedIframeConversation(iframe, liveCid);
         };
         iframe._agCsConvoSyncLoadBound = true;
         iframe._agCsConvoSyncLoadHandler = onLoad;
         boundConvoSyncIframes.add(iframe);
         iframe.addEventListener('load', onLoad);
       }
+      if (activeCid == null) return; // Incomplete host transition: keep the last binding.
       const nextCid = activeCid ? (normalizeCascadeId(activeCid) || String(activeCid).trim()) : '';
       const stateKey = nextCid ? `cid:${nextCid}` : 'unbound';
       if (iframe._agCsPostedState === stateKey) return;
@@ -1143,18 +1152,21 @@
       candidates.push({ iframe, slot, overlay, slotCid, isVisible });
     }
     if (!candidates.length) return null;
-    const activeCid = getActiveConversationIdFast();
+    const activeCid = foregroundConversationId();
+    const current = candidates.find((c) => c.iframe === pinnedDock.iframeEl);
     let chosen = null;
     let matched = false;
     if (activeCid) {
       const exact = candidates.filter((c) => c.slotCid && sameCascadeId(c.slotCid, activeCid));
       if (exact.length > 0) {
-        chosen = exact.find((c) => c.isVisible) || exact[exact.length - 1];
+        chosen = exact.find((c) => c === current) || exact.find((c) => c.isVisible) || exact[exact.length - 1];
         matched = true;
       }
     }
     if (!chosen) {
-      chosen =
+      // Rebind the existing document instead of swapping in a different cached
+      // frame just because the host toggled data-visible or reordered its slots.
+      chosen = current ||
         candidates.find((c) => c.isVisible) ||
         candidates.find((c) => !c.slotCid) ||
         candidates[candidates.length - 1];
@@ -1197,9 +1209,11 @@
     }
     const found = preFound || findLiveStudioSlot();
     if (!found) {
+      if (waitForStudioRemount()) return;
       releaseDockedStudioSlot();
       return;
     }
+    finishSlotGap();
     if (pinnedDock.slotEl && pinnedDock.slotEl !== found.slot) {
       releaseDockedStudioSlot();
     }
@@ -1246,7 +1260,7 @@
     pinnedDock.slotEl = found.slot;
     pinnedDock.iframeEl = found.iframe;
     pinnedDock.overlayEl = found.overlay;
-    syncDockedIframeConversation(found.iframe, found.activeCid || '');
+    syncDockedIframeConversation(found.iframe, found.activeCid);
     syncStudioIframeHostTheme(found.iframe);
   }
 
@@ -2446,12 +2460,14 @@
     const isStudioActiveTab = activeTabId === RIGHT_PANE_TARGETS.studio.tabId;
 
     if (!inConvo || !split) {
+      if (!inConvo && split && split === pinnedDock.splitEl && waitForStudioRemount()) return;
       teardownPinnedStudioDock();
       return;
     }
 
     const found = findLiveStudioSlot();
     if (!found) {
+      if (waitForStudioRemount()) return;
       teardownPinnedStudioDock();
       return;
     }
