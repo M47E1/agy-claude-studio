@@ -94,7 +94,7 @@
       data-ag-cs-quota-title data-ag-cs-quota-trim-turn data-ag-cs-quota-typea-hidden data-ag-cs-quota-unwrap
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
-      data-ag-cs-step-timeline data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
+      data-ag-cs-step-timeline data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
@@ -103,6 +103,15 @@
         if (name.startsWith('data-ag-cs-') && el.hasAttribute?.(name)) el.removeAttribute(name);
       }
     };
+    // A marker can be cloned by the host. Only reset the exact CSSStyleSheet we changed.
+    const duplicateSheetKey = Symbol.for('ag-cs.duplicate-style-sheet');
+    document.querySelectorAll('style[data-ag-cs-duplicate-style]').forEach(el => {
+      if (el[duplicateSheetKey]) {
+        el[duplicateSheetKey].disabled = false;
+        delete el[duplicateSheetKey];
+      }
+      el.removeAttribute('data-ag-cs-duplicate-style');
+    });
     document.querySelectorAll('[data-ag-cs-fork-tip-owned="1"]').forEach(el => {
       el.removeAttribute('title');
       el.removeAttribute('data-ag-cs-fork-tip-owned');
@@ -268,9 +277,16 @@
   if (typeof module === 'object' && module.exports) module.exports = Object.assign(mount, { clearRuntimeDom });
   else root.__agCsUiMain = mount;
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (initialConfig, cfg, STORAGE_SETTINGS_KEY, reconcile, factories) {
+  function setAttrIfChanged(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+  function removeAttrIfPresent(el, name) {
+    if (el.hasAttribute(name)) el.removeAttribute(name);
+  }
   // Mutable bindings stay with their owner. Accessors keep refresh and teardown in sync.
   const runtime = {
     initialConfig, STORAGE_SETTINGS_KEY, reconcile, ensureSettingsSection, scheduleSync, onStoreChanged,
+    setAttrIfChanged, removeAttrIfPresent,
     get cfg() { return cfg; },
     get submitSyncTimers() { return submitSyncTimers; },
   };
@@ -311,7 +327,7 @@
     onDocQuotaCompositionStart, onDocQuotaCompositionEnd, isQuotaEntryActive,
     disarmQuotaRetryEntry, checkQuotaRetryConversationSwitches, cancelQuotaRetryForComposer,
     clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
-    syncWorkedForSummaries, syncQuotaAutoRetry, teardownQuotaAutoRetry, pendingFileActions,
+    syncWorkedForSummaries, syncConversationStyles, noteConversationStyleMutations, syncQuotaAutoRetry, teardownQuotaAutoRetry, pendingFileActions,
     clearFileLinkToast, showFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, closeScriptOutputCard, showScriptOutputInChat,
@@ -1142,6 +1158,8 @@
     }
     if (isOwnPluginNode(m.target)) return true;
     if (m.type === 'attributes' && m.target !== document.body && m.target !== document.documentElement) {
+      if (m.attributeName === 'aria-expanded' && cfg.stepTimelineStyle !== 'off' &&
+          targetEl?.getAttribute?.('data-testid') === 'worked-for-collapsible') return false;
       if (isDockStateAttrMutation(m)) return false;
       if (m.attributeName === 'disabled' && cfg.conversationFork !== false && targetEl?.tagName === 'FIELDSET') {
         return false;
@@ -1252,6 +1270,7 @@
   }
   const observer = new MutationObserver((mutations) => {
     if (runtime.destroyed || mutations.length === 0) return;
+    noteConversationStyleMutations(mutations);
     // Also handle a host removal inside our own HUD, before ignoring plugin mutations.
     closeDetachedHudOverlays();
     let hasRelevant = false;
@@ -1523,7 +1542,7 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'disabled', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
+      attributeFilter: ['class', 'disabled', 'aria-expanded', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
     });
     for (const [evName, handler] of DOC_LISTENERS) {
       document.addEventListener(evName, handler, true);
@@ -1540,6 +1559,7 @@
 
     pollTimer = setInterval(() => {
       if (runtime.destroyed || document.hidden) return;
+      syncConversationStyles(); // Recheck CSSOM-only edits, which do not generate DOM records.
       applyRootAttrs();
       if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
         refreshUsageRollup(false);
@@ -1555,6 +1575,7 @@
     }, Math.max(1000, Number(cfg.pollIntervalMs) || 2500));
 
     ensureHooks(true);
+    syncConversationStyles();
     applyRootAttrs();
     runSync();
     if (document.querySelector('.agy-home') && cfg.homeLayout === 'studio') {
@@ -1761,6 +1782,7 @@
     if (window.__agCsI18n === domTranslator) delete window.__agCsI18n;
     delete window.__agCsOnPeriodicSyncResult;
     cleanupAllQuotaSlimBanners();
+    syncConversationStyles(); // destroyed: restore even sheets in now-detached React subtrees.
     clearStreamStepVisuals();
     clearWorkedForSummaries();
   }

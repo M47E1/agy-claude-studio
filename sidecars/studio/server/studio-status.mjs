@@ -218,8 +218,9 @@ async function applyConfigUpdate(data) {
 
 async function resetStudioConfig() {
   refreshConfigModulesIfChanged();
-  cdp.ensureMigratedPluginConfig();
+  // Reset only the settings document. Scripts, credentials and operation state share this directory.
   cdp.atomicWriteFileSync(cdp.CONFIG_FILE, JSON.stringify(cdp.DEFAULT_CONFIG, null, 2) + '\n');
+  clearUpdateCheckCache();
   const watcherLock = lifecycle.readWatcherLockInfo(cdp.PID_FILE, cdp.LOCK_FILE);
   if (!watcherLock || !watcherLock.alive) {
     try {

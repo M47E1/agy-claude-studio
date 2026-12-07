@@ -8,10 +8,10 @@
       }
     }
 
-    function setActiveTab(nextTab) {
+    function setActiveTab(nextTab, { persist = true } = {}) {
       activeTab = nextTab === 'tools' || nextTab === 'settings' ? nextTab : 'chat';
       try {
-        window.localStorage?.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+        if (persist) window.localStorage?.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
       } catch {}
       renderTabState();
       if (activeTab === 'chat') {
@@ -117,6 +117,20 @@
       } catch {
         return new Set(defaultCollapsedSettingsIds());
       }
+    }
+
+    function resetStudioUiPreferences() {
+      // The origin can be shared. Remove only keys that this UI writes.
+      let cleared = true;
+      try {
+        for (const key of [ACTIVE_TAB_STORAGE_KEY, COLLAPSED_STORAGE_KEY, COLLAPSE_V2_MIGRATION_KEY, COLLAPSE_V3_ACCORDION_MIGRATION_KEY]) {
+          window.localStorage.removeItem(key);
+        }
+      } catch { cleared = false; }
+      collapsedGroups.clear();
+      for (const id of defaultCollapsedSettingsIds()) collapsedGroups.add(id);
+      setActiveTab('chat', { persist: false });
+      return cleared;
     }
 
     function saveCollapsedGroups() {

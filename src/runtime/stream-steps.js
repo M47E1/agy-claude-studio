@@ -22,6 +22,115 @@
   const streamStepCache = new WeakMap();
   const tgVisualCache = new WeakMap();
 
+  const setAttr = (el, k, v) => (runtime.setAttrIfChanged ? runtime.setAttrIfChanged(el, k, v) : setElAttrIfChanged(el, k, v));
+  const removeAttr = (el, k) => (runtime.removeAttrIfPresent ? runtime.removeAttrIfPresent(el, k) : setElAttrIfChanged(el, k, ''));
+
+  // StyleEngine sees one copy per message in long conversations. Only coalesce adjacent,
+  // ordinary, unqualified HTML sheets. Other styles/links are cascade-order barriers.
+  const styleMarker = 'data-ag-cs-duplicate-style';
+  const sheetKey = Symbol.for('ag-cs.duplicate-style-sheet');
+  const disabledStyles = new Set();
+  function releaseStyle(el) {
+    if (!disabledStyles.delete(el)) return;
+    if (el[sheetKey]) el[sheetKey].disabled = false;
+    delete el[sheetKey];
+    removeAttr(el, styleMarker);
+  }
+  function candidateStyle(el) {
+    if (el.tagName !== 'STYLE' || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+        !el.closest('[data-testid="conversation-view"]') || runtime.isOwnPluginNode(el) ||
+        el.getAttributeNames().some(a => a !== styleMarker || !disabledStyles.has(el))) return null;
+    const sheet = el.sheet;
+    if (!sheet || sheet.ownerNode !== el || sheet.href || sheet.media?.mediaText !== '' || typeof sheet.disabled !== 'boolean' ||
+        (sheet.disabled && el[sheetKey] !== sheet)) return null;
+    const text = el.textContent;
+    // @scope (implicit parent scope), @import, @layer, registrations, etc. are not interchangeable.
+    return text && !text.includes('@') ? { text, sheet } : null;
+  }
+  function sameStyleRules(a, b) {
+    if (!a || !b || a.text !== b.text) return false;
+    try {
+      const x = a.sheet.cssRules, y = b.sheet.cssRules;
+      if (!x.length || x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) {
+        if (x[i].type !== 1 || y[i].type !== 1 || x[i].cssRules?.length || y[i].cssRules?.length ||
+            x[i].cssText !== y[i].cssText) return false;
+      }
+      return true;
+    } catch { return false; } // Unreadable CSSOM: leave both sheets alone.
+  }
+  let styleModeActive = false;
+  let styleAttributeObserver = null;
+  function syncConversationStyles() {
+    // No document-wide attribute observation: watch only the members of an actual run.
+    styleAttributeObserver?.disconnect();
+    styleModeActive = !runtime.destroyed && runtime.cfg.stepTimelineStyle !== 'off';
+    if (!styleModeActive || !document.styleSheets || document.styleSheets.length < 2) {
+      for (const el of disabledStyles) releaseStyle(el);
+      return;
+    }
+    const keep = new Set();
+    let previous = null;
+    for (const el of document.querySelectorAll('style, link')) {
+      if (disabledStyles.has(el) && el[sheetKey] !== el.sheet) releaseStyle(el);
+      const candidate = candidateStyle(el);
+      if (sameStyleRules(previous, candidate)) {
+        if (!disabledStyles.has(el)) {
+          candidate.sheet.disabled = true;
+          el[sheetKey] = candidate.sheet;
+          disabledStyles.add(el);
+          setAttr(el, styleMarker, '1');
+        }
+        keep.add(el);
+        styleAttributeObserver ||= new MutationObserver(syncConversationStyles);
+        styleAttributeObserver.observe(previous.sheet.ownerNode, { attributes: true });
+        styleAttributeObserver.observe(el, { attributes: true });
+      } else {
+        releaseStyle(el);
+        previous = candidate;
+      }
+    }
+    for (const el of disabledStyles) if (!keep.has(el)) releaseStyle(el);
+  }
+  function noteConversationStyleMutations(records) {
+    if (!styleModeActive || !document.styleSheets || (!disabledStyles.size && document.styleSheets.length < 2)) return;
+    const isSheetNode = n => n?.tagName === 'STYLE' || n?.tagName === 'LINK';
+    const containsSheet = n => isSheetNode(n) || (n?.childElementCount > 0 && n.querySelector('style, link'));
+    for (const m of records) {
+      if (isSheetNode(m.target) || isSheetNode(m.target?.parentElement) ||
+          (m.type === 'childList' && (Array.prototype.some.call(m.addedNodes || [], containsSheet) ||
+            Array.prototype.some.call(m.removedNodes || [], containsSheet)))) {
+        syncConversationStyles();
+        break;
+      }
+    }
+  }
+
+  let expandedWorkedFor = new WeakSet();
+  const collapsedLastTurns = new Map();
+  function trackWorkedForCollapse(btn, expanded) {
+    if (expanded) {
+      expandedWorkedFor.add(btn);
+    } else if (expandedWorkedFor.delete(btn) && btn.getAttribute('aria-expanded') === 'false') {
+      const view = btn.closest?.('[data-testid="conversation-view"]');
+      if (!view || btn.closest('[data-testid="subagent-tab-conversation"]')) return;
+      const last = runtime.findMessageListContainer?.(view)?.lastElementChild;
+      if (last?.contains(btn) && !runtime.isOwnPluginNode(last)) {
+        setAttr(last, 'data-ag-cs-collapsed-last-turn', '1');
+        collapsedLastTurns.set(last, btn);
+      }
+    }
+  }
+  function pruneCollapsedTurns(clear = false) {
+    for (const [turn, btn] of collapsedLastTurns) {
+      if (clear || !turn.isConnected || !turn.contains(btn) || turn.parentElement?.lastElementChild !== turn ||
+          btn.getAttribute('aria-expanded') !== 'false') {
+        removeAttr(turn, 'data-ag-cs-collapsed-last-turn');
+        collapsedLastTurns.delete(turn);
+      }
+    }
+  }
+
   function setElAttrIfChanged(el, attr, val) {
     if (!el || typeof el.getAttribute !== 'function') return;
     if (val) {
@@ -186,6 +295,7 @@
   }
 
   function clearStreamStepVisuals() {
+    pruneCollapsedTurns(true);
     if (!taggedStepIconEls.size && !taggedStepBodyEls.size) return;
     for (const el of taggedStepIconEls) {
       try {
@@ -220,6 +330,10 @@
 
   function syncStreamStepVisuals() {
     if (runtime.destroyed || !streamStepsCore) return;
+    if (styleModeActive !== (runtime.cfg.stepTimelineStyle !== 'off')) {
+      if (runtime.cfg.stepTimelineStyle === 'off') expandedWorkedFor = new WeakSet();
+      syncConversationStyles();
+    }
     const htmlHasStyle = Boolean(document.documentElement?.hasAttribute?.('data-ag-cs-style'));
     const mode = runtime.cfg.stepTimelineStyle === 'guide' ? 'guide' : runtime.cfg.stepTimelineStyle === 'off' ? 'off' : 'card';
     if (mode === 'off' || !htmlHasStyle || typeof document.querySelectorAll !== 'function') {
@@ -227,6 +341,7 @@
       return;
     }
 
+    pruneCollapsedTurns();
     const nextIconEls = new Set();
     const nextBodyEls = new Set();
 
@@ -278,7 +393,9 @@
     const wfBtns = document.querySelectorAll(WORKED_BUTTON);
     for (const btn of wfBtns) {
       if (!btn || runtime.isOwnPluginNode(btn)) continue;
-      if (btn.getAttribute('aria-expanded') === 'true') {
+      const expanded = btn.getAttribute('aria-expanded') === 'true';
+      trackWorkedForCollapse(btn, expanded);
+      if (expanded) {
         const body = findCollapsibleBodyForTrigger(btn);
         if (body) {
           setElAttrIfChanged(body, 'data-ag-cs-step-body', 'steps');
@@ -413,7 +530,7 @@
         }
       } else if (body && typeof body.querySelectorAll === 'function') {
         const bodyChildCount = body.childElementCount ?? body.children?.length ?? -1;
-        const bodyTextLen = typeof body.textContent === 'string' ? body.textContent.length : -1;
+        const bodyTextLen = body.textContent?.length ?? -1;
         const cachedDom = wfSummaryCache.get(wfBtn);
         if (
           cachedDom &&
@@ -505,6 +622,6 @@
 
   return {
     findCollapsibleBodyForTrigger, clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
-    syncWorkedForSummaries,
+    syncWorkedForSummaries, syncConversationStyles, noteConversationStyleMutations,
   };
 });

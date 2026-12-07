@@ -117,6 +117,9 @@ async function startStudioSidecar() {
   if (!process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN?.trim()) {
     throw new Error('Missing Antigravity sidecar UI token');
   }
+  // Module-relative assets and absolute state paths have been resolved by now.
+  // Do not change the cwd (or the proxy environment) just by importing this API.
+  cdp.prepareBackgroundProcess();
   try {
     lifecycle.cleanupLegacyFlatRootFiles(PLUGIN_ROOT_DIR);
   } catch {}
@@ -198,7 +201,6 @@ function isSameEntryPath(a, b) {
 const invokedPath = process.argv[1] ? safeRealpath(process.argv[1]) : '';
 const currentPath = safeRealpath(fileURLToPath(import.meta.url));
 if (isSameEntryPath(invokedPath, currentPath)) {
-  cdp.prepareBackgroundProcess();
   startStudioSidecar().catch((err) => {
     console.error('[agy-claude-studio sidecar] failed:', err?.message || err);
     process.exit(1);

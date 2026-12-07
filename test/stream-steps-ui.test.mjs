@@ -244,6 +244,7 @@ function createMiniDom() {
       get firstElementChild() {
         return this.children[0] || null;
       },
+      get lastElementChild() { return this.children.at(-1) || null; },
       get nextElementSibling() {
         if (!this.parentElement) return null;
         const idx = this.parentElement.children.indexOf(this);
@@ -278,6 +279,7 @@ function createMiniDom() {
         getPropertyValue: () => '',
       },
       isConnected: true,
+      getAttributeNames: () => [...attrMap.keys()],
       getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
       setAttribute: (k, v) => attrMap.set(k, String(v)),
       removeAttribute: (k) => attrMap.delete(k),
@@ -937,4 +939,150 @@ test('a missing expanded panel does not absorb an adjacent collapsed card or its
   sync();
   assert.equal(card.hasAttribute('data-ag-cs-step-body'), false);
   assert.equal(group.hasAttribute('data-ag-cs-tool-counts'), false);
+});
+
+test('conversation stylesheet runs preserve cascade barriers, CSSOM edits, ownership and teardown', () => {
+  const dom = createMiniDom();
+  const { sandbox, makeEl, body } = dom;
+  const doc = sandbox.document;
+  const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  body.append(view);
+  const marker = 'data-ag-cs-duplicate-style';
+  let onRecords, onStyleAttribute;
+  sandbox.MutationObserver = class {
+    constructor(fn) { this.fn = fn; }
+    observe(target, opts) {
+      if (opts.attributeFilter?.includes('aria-expanded')) onRecords = this.fn;
+      if (target.tagName === 'STYLE' && opts.attributes) onStyleAttribute = this.fn;
+    }
+    disconnect() {}
+  };
+  const css = '.x { color: red; }';
+  function style(parent = view, { text = css, attrs = {}, rule = text, disabled = false } = {}) {
+    const el = makeEl('style', { text, attrs });
+    el.namespaceURI = 'http://www.w3.org/1999/xhtml';
+    el.sheet = { ownerNode: el, href: null, media: { mediaText: '' }, disabled,
+      cssRules: [{ type: 1, cssRules: [], cssText: rule }] };
+    parent.append(el);
+    return el;
+  }
+  Object.defineProperty(doc, 'styleSheets', { get: () => doc.querySelectorAll('style').map(n => n.sheet).filter(Boolean) });
+  const pendingLink = makeEl('link', { attrs: { rel: 'stylesheet' } });
+  const a = style(), b = style();
+  view.append(pendingLink);
+  const c = style(), d = style();
+  const edited = style(view, { rule: '.x { color: blue; }' });
+  const scoped = style(view, { attrs: { scoped: '' } });
+  const conditional = style(view, { attrs: { media: 'print' } });
+  const named = style(view, { attrs: { id: 'named-host-style' } });
+  const off = style(view, { disabled: true });
+  const cloned = style(view, { attrs: { [marker]: '1' }, disabled: true });
+  const group1 = style(view, { text: '@layer ui { .x { color: red } }' });
+  const group2 = style(view, { text: group1.textContent });
+  const plugin = makeEl('div', { className: 'ag-cs-inline-stats' });
+  view.append(plugin);
+  const own1 = style(plugin), own2 = style(plugin);
+  const elsewhere = makeEl('div'); body.append(elsewhere);
+  const outside1 = style(elsewhere), outside2 = style(elsewhere);
+  const originalChildren = [...view.children];
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en', stepTimelineStyle: 'guide' }), sandbox);
+    assert.deepEqual(view.children, originalChildren, 'no host nodes moved or removed');
+    for (const el of [b, d]) {
+      assert.equal(el.sheet.disabled, true);
+      assert.equal(el.getAttribute(marker), '1');
+    }
+    for (const el of [a, c, edited, scoped, conditional, named, group1, group2, own1, own2, outside1, outside2]) {
+      assert.equal(el.sheet.disabled, false);
+      assert.equal(el.hasAttribute(marker), false);
+    }
+    assert.equal(off.hasAttribute(marker), false);
+    let writes = 0;
+    const set = b.setAttribute;
+    b.setAttribute = (...args) => { writes++; set(...args); };
+    const change = target => onRecords([{ type: 'childList', target, addedNodes: [], removedNodes: [] }]);
+    change(a);
+    assert.equal(writes, 0, 'steady-state stylesheet scans do not write marker attributes');
+    a.setAttribute('media', 'print');
+    onStyleAttribute();
+    assert.equal(b.sheet.disabled, false, 'an attribute edit to the canonical style restores its neighbor');
+    a.removeAttribute('media'); change(a);
+    a.textContent = a.sheet.cssRules[0].cssText = '.x { color: green; }';
+    change(a);
+    assert.equal(b.sheet.disabled, false, 'a formerly redundant neighbor now matters');
+    assert.equal(b.hasAttribute(marker), false);
+    a.textContent = a.sheet.cssRules[0].cssText = css;
+    change(a);
+    assert.equal(b.sheet.disabled, true);
+    c.sheet.cssRules[0].cssText = '.x { color: blue; }';
+    change(c);
+    assert.equal(d.sheet.disabled, false, 'CSSOM may differ even with identical source text');
+    b.remove();
+    onRecords([{ type: 'childList', target: view, addedNodes: [], removedNodes: [b] }]);
+    assert.equal(b.sheet.disabled, false, 'detached host subtree is safe to recycle');
+    assert.equal(b.hasAttribute(marker), false);
+    c.sheet.cssRules[0].cssText = css;
+    change(c);
+    assert.equal(d.sheet.disabled, true);
+    sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'off' });
+    assert.equal(d.sheet.disabled, false);
+    sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'card' });
+    assert.equal(d.sheet.disabled, true);
+    const oldSheet = d.sheet;
+    d.sheet = { ...oldSheet, disabled: true }; // Host replaced the sheet and independently disabled it.
+    change(d);
+    assert.equal(oldSheet.disabled, false);
+    assert.equal(d.sheet.disabled, true);
+    assert.equal(d.hasAttribute(marker), false);
+    const e = style(), f = style();
+    change(f);
+    assert.equal(e.sheet.disabled, false);
+    assert.equal(f.sheet.disabled, true);
+    // Simulate an interrupted runtime: the standalone CDP sweep also validates sheet identity.
+    vm.runInContext('(' + require('../src/ui-runtime.js').clearRuntimeDom.toString() + ')()', sandbox);
+    assert.equal(f.sheet.disabled, false);
+    assert.equal(f.hasAttribute(marker), false);
+    for (const el of [off, cloned, d]) assert.equal(el.sheet.disabled, true, 'never enable an independently disabled sheet');
+    assert.doesNotThrow(() => sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'off' }));
+    assert.doesNotThrow(() => sandbox.__agClaudeStudio.destroy());
+  } finally { dom.cleanup(); }
+});
+
+test('only closing the final Worked-for trims its turn; reopen, new turn, toggle-off and removal restore it', () => {
+  const dom = createMiniDom();
+  const { sandbox, makeEl, body } = dom;
+  const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  const list = makeEl('div', { className: 'relative flex flex-col gap-y-3' });
+  view.append(list); body.append(view);
+  function turn(expanded) {
+    const response = makeEl('div', { attrs: { 'data-testid': 'agent-response' } });
+    const button = makeEl('button', { attrs: { 'data-testid': 'worked-for-collapsible', 'aria-expanded': String(expanded) } });
+    response.append(button); list.append(response);
+    return { response, button };
+  }
+  const first = turn(true), last = turn(false);
+  const attr = 'data-ag-cs-collapsed-last-turn';
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en', stepTimelineStyle: 'guide' }), sandbox);
+    const sync = (patch = {}) => sandbox.__agClaudeStudio.refreshConfig(patch);
+    const expand = (x, v) => { x.button.setAttribute('aria-expanded', String(v)); sync(); };
+    assert.equal(last.response.hasAttribute(attr), false, 'a native default-collapsed header is not a collapse event');
+    expand(first, false);
+    assert.equal(first.response.hasAttribute(attr), false);
+    expand(last, true); expand(last, false);
+    assert.equal(last.response.getAttribute(attr), '1');
+    expand(last, true);
+    assert.equal(last.response.hasAttribute(attr), false);
+    expand(last, false);
+    const next = turn(true); sync();
+    assert.equal(last.response.hasAttribute(attr), false);
+    expand(next, false);
+    assert.equal(next.response.hasAttribute(attr), true);
+    sync({ stepTimelineStyle: 'off' });
+    assert.equal(next.response.hasAttribute(attr), false);
+    sync({ stepTimelineStyle: 'card' }); expand(next, true); expand(next, false);
+    vm.runInContext(cdp.REMOVE_EXPRESSION, sandbox);
+    assert.equal(next.response.hasAttribute(attr), false);
+    assert.match(STYLE_CSS, /\[data-ag-cs-collapsed-last-turn="1"\]:last-child\s*\{\s*min-height: 0 !important;/);
+  } finally { dom.cleanup(); }
 });

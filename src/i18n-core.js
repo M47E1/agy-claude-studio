@@ -602,11 +602,12 @@
       const out = convert(trimmed, zone, el);
       if (out == null || out === trimmed) return false;
       const nextFirst = combined.replace(trimmed, () => out);
-      texts.set(children[0].node, { o: children[0].val, t: nextFirst });
-      children[0].node.nodeValue = nextFirst;
-      for (let i = 1; i < children.length; i += 1) {
-        texts.set(children[i].node, { o: children[i].val, t: '' });
-        children[i].node.nodeValue = '';
+      for (let i = 0; i < children.length; i += 1) {
+        const { node, val } = children[i];
+        const next = i === 0 ? nextFirst : '';
+        if (val === next) continue;
+        texts.set(node, { o: val, t: next });
+        node.nodeValue = next;
       }
       return true;
     }
@@ -654,6 +655,8 @@
           return walkControlsIn(root);
         }
         doAttrs(root);
+        // React frequently inserts a single text leaf; no descendant walker or layout read needed.
+        if (root.childNodes?.length === 1 && root.childNodes[0].nodeType === 3) return doText(root.childNodes[0]);
         doSplitTextElement(root);
       }
       const doc = activeDoc || root.ownerDocument || root;
