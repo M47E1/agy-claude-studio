@@ -65,6 +65,19 @@
     return null;
   }
 
+  // Inspect a wrapper chain, not the entire subtree: a real grouped step body
+  // can contain intermediate planner responses alongside its tools.
+  function isReplyBody(body) {
+    for (let el = body; el?.tagName === 'DIV'; el = el.children[0]) {
+      const id = el.getAttribute('data-testid');
+      if (id === 'planner-response-text' || id === 'agent-response') return true;
+      if (el.matches?.('.select-text.md-divider-spacing') &&
+          (el === body || !body.classList.contains('overflow-y-auto'))) return true;
+      if (el.hasAttribute('data-step-index') || el.childElementCount !== 1) break;
+    }
+    return false;
+  }
+
   function findCollapsibleBodyForTrigger(triggerBtn) {
     if (!triggerBtn) return null;
     const parent = triggerBtn.parentElement;
@@ -82,15 +95,18 @@
       for (let i = startIdx; i < container.children.length; i += 1) {
         const ch = container.children[i];
         if (!ch || ch === triggerBtn || ch === afterEl || runtime.isOwnPluginNode(ch)) continue;
+        // false means we hit an ownership boundary. Do not resume above a flex row.
+        if (ch.tagName === 'BUTTON' && /^(thinking-collapsible-trigger|tool-group-collapsible|worked-for-collapsible)$/.test(ch.getAttribute('data-testid') || '')) return false;
         if (ch.tagName !== 'DIV') continue;
         if (ch.classList && ch.classList.contains('ag-cs-thought-tr-bar')) continue;
         if (ch.getAttribute && ch.getAttribute('data-testid') === 'step-plan-chip') continue;
+        if (isReplyBody(ch)) return false;
         if (ch.classList && ch.classList.contains('overflow-y-auto')) return ch;
       }
       return null;
     };
     const direct = pickDirectBody(parent, triggerBtn);
-    if (direct) return direct;
+    if (direct !== null) return direct || null;
     const parentIsFlex = Boolean(parent.classList && parent.classList.contains('flex'));
     if (parent.parentElement && parentIsFlex) {
       const parentSiblingBody = pickDirectBody(parent.parentElement, parent);
@@ -102,6 +118,7 @@
       next &&
       next.tagName === 'DIV' &&
       !runtime.isOwnPluginNode(next) &&
+      !isReplyBody(next) &&
       !(next.classList && next.classList.contains('ag-cs-thought-tr-bar')) &&
       !(next.getAttribute && next.getAttribute('data-testid') === 'step-plan-chip') &&
       !(typeof next.querySelector === 'function' && next.querySelector('[data-testid="step-plan-chip"]'))
@@ -311,7 +328,7 @@
 
       if (headerRow.getAttribute('aria-expanded') === 'true') {
         const detail = headerRow.nextElementSibling;
-        if (detail && detail.tagName === 'DIV' && !runtime.isOwnPluginNode(detail) && !nextBodyEls.has(detail)) {
+        if (detail && detail.tagName === 'DIV' && !runtime.isOwnPluginNode(detail) && !nextBodyEls.has(detail) && !isReplyBody(detail)) {
           setElAttrIfChanged(detail, 'data-ag-cs-step-body', 'tool-detail');
           nextBodyEls.add(detail);
         }
@@ -455,7 +472,7 @@
   }
 
   return {
-    clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
+    findCollapsibleBodyForTrigger, clearStreamStepVisuals, clearWorkedForSummaries, syncStreamStepVisuals,
     syncWorkedForSummaries,
   };
 });
