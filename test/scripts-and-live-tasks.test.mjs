@@ -859,3 +859,116 @@ test('sidecar polling never pins missing versions or an empty child list', async
   await inspect();
   assert.equal(count('GetCascadeTrajectoryGeneratorMetadata'), 2, 'no summary for requested id: retry instead of caching');
 });
+
+test('Sidecar inspector drops pre-compact tokens and groups when an exact tail checkpoint is observed', async (t) => {
+  const { calls, count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 50;
+  const old = {
+    stepIndices: [49],
+    chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      maxContextTokens: 512000, estimatedTokensUsed: 211000,
+      tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 12000 }] },
+    } } },
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 211000);
+  assert.equal(count('GetCascadeTrajectorySteps'), 0, 'no unread tail is requested after an exactly measured step');
+
+  summary.stepCount = 51;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', checkpoint: {} }] });
+  t.mock.timers.tick(6000);
+  let context = (await inspect()).context;
+  assert.equal(context.available, true);
+  assert.equal(context.usedTokens, 0);
+  assert.equal(context.maxTokens, 512000);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 50);
+  await inspect();
+  assert.equal(count('GetCascadeTrajectorySteps'), 1, 'read cache covers unchanged polls');
+
+  summary.stepCount = 52;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [
+    { step: { case: 'checkpoint' }, metadata: { sourceTrajectoryStepInfo: { stepIndex: 50 } } },
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { text: 'next question' } },
+  ] });
+  t.mock.timers.tick(6000);
+  assert.equal((await inspect()).context.usedTokens, 0, 'pending input never restores the old measured total');
+
+  summary.stepCount = 53;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [52], chatModel: { usage: { inputTokens: 300, outputTokens: 40 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 340);
+  assert.equal(context.maxTokens, 512000, 'usage-only call retains known context capacity');
+  assert.deepEqual(context.segments.map(({ key }) => key), ['messages'], 'no old groups after a usage-only call');
+
+  summary.stepCount = 54;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [53], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      estimatedTokensUsed: 400, maxContextTokens: 256000,
+    } } } },
+  ] });
+  t.mock.timers.tick(6000);
+  const previousTailCalls = count('GetCascadeTrajectorySteps');
+  assert.equal((await inspect()).context.usedTokens, 400);
+  assert.equal(count('GetCascadeTrajectorySteps'), previousTailCalls, 'fresh exact breakdown bypasses the tail');
+
+  // A probe that fails on a later revision must not bring a *known* pre-compact
+  // snapshot back even if the old record is the only generator returned.
+  summary.stepCount = 130;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => { throw new Error('temporary tail read failure'); };
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 0);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 66);
+});
+
+test('Sidecar does not publish a pre-compact snapshot across an unverified long gap', async (t) => {
+  const { count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 140;
+  const old = { stepIndices: [49], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+    tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 9000 }] },
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.ok(stepOffset === 76 || stepOffset === 77);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_USER_INPUT' }] };
+  };
+  let result = (await inspect()).context;
+  assert.equal(result.available, false, 'the old aggregate does not prove the unread gap lacked a checkpoint');
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  summary.stepCount = 141;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  result = (await inspect()).context;
+  assert.equal(result.available, true);
+  assert.equal(result.usedTokens, 390, 'an unindexed model call can name the post-compact checkpoint');
+  assert.equal(result.maxTokens, 512000);
+  assert.deepEqual(result.segments.map(({ key }) => key), ['messages']);
+});
+
+test('Sidecar uses explicit checkpoint metadata when generator rows have no step indices', () => {
+  const old = { chatModel: { chatStartMetadata: { checkpointIndex: 10, contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+  } } } };
+  const fresh = { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old], { checkpointStep: 50 }).usedTokens, 0);
+  const context = studioMain.extractContextBreakdownFromGm([old, fresh]);
+  assert.equal(context.usedTokens, 390);
+  assert.equal(context.maxTokens, 512000);
+
+  const repeated = { stepIndices: [53], chatModel: {
+    usage: { inputTokens: 470 }, chatStartMetadata: old.chatModel.chatStartMetadata,
+  } };
+  const afterRepeat = studioMain.extractContextBreakdownFromGm([old, repeated], { checkpointStep: 50 });
+  assert.equal(afterRepeat.usedTokens, 470, 'new usage survives a repeated old context window');
+  assert.equal(afterRepeat.maxTokens, 512000);
+});
