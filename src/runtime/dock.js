@@ -1620,13 +1620,13 @@
                 for (const p of val.plugins) {
                   if (!p || typeof p !== 'object' || !Array.isArray(p.sidecars)) continue;
                   matchedSidecars = true;
-                  const pluginDisabled = Boolean(p.disabled || p.forceDisabled);
+                  const pluginDisabled = Boolean(p.disabled || p.forceDisabled || p.enabled === false || p.userConfig?.enabled === false);
                   for (const sc of p.sidecars) {
                     const id = normalizeToolbarSidecarId(sc?.sidecarId);
                     if (!id) continue;
                     localKnown.push(id);
                     const scCfg = sc?.config || {};
-                    if (pluginDisabled || scCfg.disabled || scCfg.hasWebUi === false) {
+                    if (pluginDisabled || scCfg.disabled || scCfg.hasWebUi === false || sc?.userConfig?.enabled === false) {
                       localDisabled.push(id);
                       continue;
                     }
@@ -1842,12 +1842,17 @@
     return false;
   }
 
-  function togglePinnedSidecarPlugin(sidecarId) {
+  function openSidebarSidecar(id) {
+    return togglePinnedSidecarPlugin(id, { openOnly: true });
+  }
+
+  function togglePinnedSidecarPlugin(sidecarId, { openOnly = false } = {}) {
     const id = normalizeToolbarSidecarId(sidecarId);
     if (!id) return { ok: false, status: 'invalid_sidecar' };
+    if (openOnly && isSidecarCurrentlyActive(id)) return { ok: true, status: 'already_open' };
 
     if (
-      id === RIGHT_PANE_TARGETS.studio.sidecarId &&
+      !openOnly && id === RIGHT_PANE_TARGETS.studio.sidecarId &&
       getEffectivePinRightPane() === 'studio' &&
       ((pinnedDock.el && pinnedDock.el.isConnected) || findLiveStudioSlot())
     ) {
@@ -1865,7 +1870,7 @@
     const strip = document.querySelector('[data-side-panel-strip]');
     const isAuxOpen = auxPane ? auxPane.getAttribute('data-aux-pane-open') === 'true' : Boolean(strip);
 
-    if (isAuxOpen && isSidecarCurrentlyActive(id)) {
+    if (!openOnly && isAuxOpen && isSidecarCurrentlyActive(id)) {
       const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
       if (toggleBtn && typeof toggleBtn.click === 'function') {
         pinnedDock.userToggledAuxAt = Date.now();
@@ -2661,6 +2666,7 @@
     detachAllThemeSyncIframes, detachAllConvoSyncIframes, teardownPinnedStudioDock,
     syncAllStudioIframesHostTheme, syncAllStudioIframesHostFocus, ensureHostThemeBodyObserved, ensureHostThemeObserver,
     teardownHostThemeObserver, onWindowHostThemeMessage, invalidateHostSidecarPluginsCache,
+    discoverHostSidecarPlugins, isSidecarCurrentlyActive, openSidebarSidecar,
     getPinnedToolbarPlugins, hydrateToolbarPluginIcons, togglePinnedSidecarPlugin,
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,

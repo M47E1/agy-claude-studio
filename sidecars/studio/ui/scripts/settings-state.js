@@ -97,7 +97,7 @@
         id: 'appearance',
         iconKey: 'appearance',
         titleKey: 'grpAppearance',
-        keys: ['glassEffect', 'sidebarGlassOpacity', 'composerRestyle', 'placeholderStyle', 'sidebarRestyle', 'logoInk', 'periodicSelector', 'effortSliderStyle', 'effortAccent'],
+        keys: ['glassEffect', 'sidebarGlassOpacity', 'composerRestyle', 'placeholderStyle', 'sidebarRestyle', 'sidebarPolish', 'sidebarEmptyCollapse', 'sidebarExtensionsSection', 'logoInk', 'periodicSelector', 'effortSliderStyle', 'effortAccent'],
         subgroups: [
           { beforeKey: 'glassEffect', titleKey: 'subSurfaceSkin' },
           { beforeKey: 'periodicSelector', titleKey: 'subModelWidgets' },

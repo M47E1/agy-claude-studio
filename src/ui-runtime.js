@@ -66,6 +66,7 @@
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       !['imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu'].some(key => cfg[key] === true) &&
       cfg.compactChatLayout !== true && cfg.branchEditResend !== true && cfg.windowUnreadBadge !== true &&
+      cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true && cfg.sidebarExtensionsSection !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
@@ -98,6 +99,7 @@
       data-ag-cs-quota-retry-mode data-ag-cs-quota-slim-active data-ag-cs-quota-slot data-ag-cs-quota-summary
       data-ag-cs-quota-title data-ag-cs-quota-trim-turn data-ag-cs-quota-typea-hidden data-ag-cs-quota-unwrap
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
+      data-ag-cs-tree-row data-ag-cs-project-active data-ag-cs-empty-project data-ag-cs-empty-placeholder
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
       data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
@@ -135,7 +137,7 @@
     }
     const nodes = document.querySelectorAll(`
       style#ag-cs-aurora-theme-css, style#ag-token-hud-style, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn,
-      .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
+      .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
       .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar,
@@ -308,6 +310,7 @@
     getPinnedToolbarPlugins, hydrateToolbarPluginIcons, togglePinnedSidecarPlugin,
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,
+    syncLeftSidebar, teardownLeftSidebar, onEmptyProjectClick,
     syncPinnedStudioDock, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
     syncPluginDetailTranslateButton, pendingThoughtTranslates, createThoughtCancelledError,
     isThoughtTranslateEnabled, handleThoughtTriggerClick, teardownThoughtAutoExpand,
@@ -555,6 +558,7 @@
     runtime.syncBranchEditButtons();
     syncConversationForkButtons();
     syncForkedSidebarRows();
+    syncLeftSidebar();
     ensureSettingsSection();
   }
 
@@ -761,6 +765,7 @@
   }
 
   function onDocClick(ev) {
+    if (onEmptyProjectClick(ev)) return;
     handleThoughtTriggerClick(ev);
     const effortBadge = findClickedEffortBadge(ev);
     if (effortBadge) {
@@ -1149,6 +1154,10 @@
     if (isOwnPluginNode(m.target)) return true;
     if (m.type === 'attributes' && m.target !== document.body && m.target !== document.documentElement) {
       if (isDockStateAttrMutation(m)) return false;
+      if (cfg.sidebarEmptyCollapse && ['aria-expanded', 'aria-disabled', 'disabled'].includes(m.attributeName) &&
+          targetEl?.matches?.('button[data-testid="project-header"]')) return false;
+      if (cfg.sidebarPolish && ['data-selected', 'aria-current', 'aria-selected'].includes(m.attributeName) &&
+          targetEl?.matches?.('[data-testid="conversation-row-sidebar"]')) return false;
       if (m.attributeName === 'disabled' && (cfg.conversationFork !== false || cfg.branchEditResend === true) && targetEl?.tagName === 'FIELDSET') {
         return false;
       }
@@ -1196,6 +1205,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       });
     } else {
       dockSyncIsRaf = false;
@@ -1204,6 +1214,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       }, 50);
     }
   }
@@ -1530,7 +1541,7 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'disabled', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
+      attributeFilter: ['class', 'disabled', 'aria-expanded', 'aria-disabled', 'data-selected', 'aria-current', 'aria-selected', 'data-aux-pane-open', 'data-active-tab-id', 'data-cascade-id', 'data-visible', 'data-split-overlaid', 'data-split-transition'],
     });
     for (const [evName, handler] of DOC_LISTENERS) {
       document.addEventListener(evName, handler, true);
@@ -1555,11 +1566,14 @@
       }
       if (document.querySelector('[data-testid="conversation-view"], [data-testid="agent-input-box"]')) {
         scheduleSync();
-      } else if (
-        (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
-        (getPinnedToolbarPlugins().length > 0 && findActiveTitlebarToolbar())
-      ) {
-        syncToolbarPinnedPlugins();
+      } else {
+        if (cfg.sidebarPolish || cfg.sidebarEmptyCollapse || cfg.sidebarExtensionsSection) syncLeftSidebar();
+        if (
+          (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
+          (getPinnedToolbarPlugins().length > 0 && findActiveTitlebarToolbar())
+        ) {
+          syncToolbarPinnedPlugins();
+        }
       }
     }, Math.max(1000, Number(cfg.pollIntervalMs) || 2500));
 
@@ -1726,6 +1740,7 @@
     for (const fn of [
       teardownPinnedStudioDock,
       teardownToolbarPinnedPlugins,
+      teardownLeftSidebar,
       closePeriodicSelector,
       closeContextPopover,
       hideQuotaTip,
